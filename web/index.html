@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#141b1a">
+  <title>Orcheflow — Espace de travail</title>
+  <link rel="stylesheet" href="/ui.css">
+  <script type="module" src="/ui.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Orcheflow accueil"><span class="mark" aria-hidden="true">⌘</span>Orcheflow</a>
+    <div class="top-status"><span class="status-dot"></span><span id="mode-label">Espace local</span></div>
+  </header>
+  <div class="workspace">
+    <aside class="sidebar" aria-label="Projets et discussions">
+      <label class="eyebrow" for="project">Projet de travail</label>
+      <select id="project" class="project-select" disabled><option>Chargement…</option></select>
+      <button id="new" class="new-thread" type="button" disabled><span aria-hidden="true">＋</span> Nouvelle discussion</button>
+      <div class="sidebar-heading">Discussions</div>
+      <nav id="threads" class="threads" aria-label="Discussions du projet"></nav>
+      <div class="sidebar-foot">Historique dans cet onglet</div>
+    </aside>
+    <main class="conversation">
+      <div class="chat-scroll" id="chat-scroll">
+        <section class="welcome" id="welcome">
+          <div class="welcome-mark" aria-hidden="true">⌘</div>
+          <h1>Sur quoi travaille-t-on&nbsp;?</h1>
+          <p>Choisissez un projet, composez votre équipe et envoyez une tâche à Orcheflow.</p>
+          <div class="suggestions" aria-label="Exemples de demande">
+            <button type="button" data-prompt="Propose un plan d’implémentation pour cette fonctionnalité : "><strong>Planifier une fonctionnalité</strong><span>Définir les étapes et les critères d’acceptation</span></button>
+            <button type="button" data-prompt="Propose une stratégie de tests pour ce changement : "><strong>Préparer une stratégie de tests</strong><span>Prioriser les risques et les cas à couvrir</span></button>
+          </div>
+        </section>
+        <div id="messages" class="messages" role="log" aria-live="polite"></div>
+      </div>
+      <div class="composer-area">
+        <p id="notice" class="notice" role="status" hidden></p>
+        <form id="composer" class="composer">
+          <label for="message" class="visually-hidden">Votre message à Orcheflow</label>
+          <textarea id="message" rows="2" maxlength="8000" placeholder="Écrivez votre message à Orcheflow…"></textarea>
+          <div class="composer-actions">
+            <span>Ctrl + Entrée pour envoyer</span>
+            <button id="stop" type="button" class="stop" hidden>Arrêter</button>
+            <button id="send" type="submit" class="send" disabled>Envoyer <span aria-hidden="true">↑</span></button>
+          </div>
+        </form>
+        <p class="composer-note">Les agents produisent du texte. Les protections des connecteurs restent actives.</p>
+      </div>
+    </main>
+    <aside class="settings" aria-label="Configuration du workflow">
+      <h2>Équipe d’agents</h2>
+      <p class="muted">Attribuez un fournisseur à chaque étape.</p>
+      <div id="roles" class="roles"></div>
+      <section class="activity">
+        <h2>Exécution</h2>
+        <ol id="activity"></ol>
+        <p id="activity-summary" class="muted" role="status">Aucune exécution en cours.</p>
+      </section>
+    </aside>
+  </div>
+</body>
+</html>

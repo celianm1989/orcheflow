@@ -1,0 +1,31 @@
+{
+  "name": "orcheflow",
+  "version": "0.1.0",
+  "description": "",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "ui": "tsx src/ui/start.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/celianm1989/orchestrateur.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/celianm1989/orchestrateur/issues"
+  },
+  "homepage": "https://github.com/celianm1989/orchestrateur#readme",
+  "devDependencies": {
+    "@types/node": "~22.20.5",
+    "tsx": "^4.23.18",
+    "typescript": "^7.1.2"
+  },
+  "dependencies": {
+    "smol-toml": "1.5.2"
+  }
+}
