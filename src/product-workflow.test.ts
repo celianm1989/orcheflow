@@ -34,7 +34,7 @@ test("produit autonome : cadre, implémente, vérifie et livre après une correc
   const result = await runAutonomousProduct({ task: "Crée une liste de courses simple.", project: "Courses", root: ".", projectContext: context }, {
     async Codex(prompt, _signal, access = "read-only") {
       calls.push({ provider: "Codex", access, prompt });
-      if (prompt.includes("Product Owner et architecte")) return codexResponse(brief);
+      if (prompt.includes("cadrage exécutable")) return codexResponse(brief);
       reviewCount++;
       return codexResponse(reviewCount === 1 ? reviewWith("not-met", "Le test de suppression échoue.") : ready);
     },
@@ -122,7 +122,7 @@ test("produit autonome : signale les critères non vérifiables sans relancer Cl
 
 test("produit autonome : ne considère pas les suggestions facultatives comme bloquantes", async () => {
   const result = await runAutonomousProduct({ task: "Crée une liste.", project: "Courses", root: ".", projectContext: context, maxCycles: 0 }, {
-    async Codex(prompt) { return prompt.includes("Product Owner et architecte") ? codexResponse(brief) : codexResponse({ ...ready, optionalSuggestions: ["Ajouter un thème sombre."] }); },
+    async Codex(prompt) { return prompt.includes("cadrage exécutable") ? codexResponse(brief) : codexResponse({ ...ready, optionalSuggestions: ["Ajouter un thème sombre."] }); },
     async Claude() { return "implémenté"; },
   }, () => {}, undefined, async () => passed);
   assert.equal(result.status, "succeeded");

@@ -1,4 +1,9 @@
-import { loadConversations, plainTitle, saveConversations, titleFromMessage } from "/conversation-store.js";
+import {
+  asksForFiles, agentColors, agentCopyName, agentProblem, chooseParticipant, compatibleModel, createAgent, defaultTeam, migrateTeams, participantsOf, removeAgent, teamPayload,
+  chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions,
+  migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage, resolveAgent,
+  resolveSetting, roleLimits, roleProblem, saveConfig, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns, usageOf,
+} from "/conversation-store.js";
 
 const byId = (id) => document.getElementById(id);
 const stageConfig = [
@@ -11,20 +16,29 @@ const pickProject = byId("pick-project");
 const input = byId("message");
 const searchInput = byId("conversation-search");
 const strategy = byId("strategy");
-const codexRole = byId("codex-role");
-const claudeRole = byId("claude-role");
 const rounds = byId("rounds");
 const dialogueMode = byId("dialogue-mode");
 const maxCalls = byId("max-calls");
 const maxCycles = byId("max-cycles");
 const writeConsent = byId("allow-codex-write");
-const roles = new Map();
+const addressee = byId("addressee");
+const settingControls = { mode: strategy, dialogueMode, rounds, maxCalls, maxCycles };
+const builtinSettings = { mode: "dialogue", dialogueMode: "manual", rounds: "2", maxCalls: "6", maxCycles: "2" };
+const stageFields = new Map();
 let storage;
 try { storage = window.localStorage; } catch { storage = undefined; }
 let conversations = storage ? loadConversations(storage) : [];
-const projectRoles = new Map();
-let roleBriefs = new Map();
+let config; // Absent si le serveur en cours d'exécution ne connaît pas encore la configuration des agents.
+let defaultRoles = [];
+let modelPattern;
+let canListModels = false;
+let supportsTeams = false; // Faux si le serveur en cours d'exécution ne connaît pas encore les équipes.
+const restartNotice = "Redémarrez le serveur Orcheflow : la version en cours d’exécution ne connaît pas encore les rôles et les modèles.";
 let activeThread;
+// Un « space » est un projet Orcheflow; `thread.project` désigne le dossier de travail d'une conversation.
+let spaces = storage ? loadSpaces(storage) : [];
+let activeSpace; // Projet dont l'accueil est affiché, sans conversation active.
+let sensitiveNames; // Absent si le serveur en cours d'exécution ne connaît pas encore les projets.
 let activeRequest;
 let pickingProject = false;
 let demoMode = false;
@@ -38,6 +52,18 @@ function saveConversationsNow() {
   }
   persistWarningShown = false;
 }
+
+function saveSpacesNow() {
+  if (storage && saveSpaces(storage, spaces)) return true;
+  setNotice("Le projet n’a pas pu être enregistré : le stockage local est indisponible ou plein.");
+  return false;
+}
+
+const spaceOf = (thread) => spaces.find((space) => space.id === thread?.spaceId);
+const currentSpace = () => activeThread ? spaceOf(activeThread) : activeSpace;
+const currentFolder = () => activeThread?.project ?? activeSpace?.folder;
+const byActivity = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+const threadsOf = (space) => conversations.filter((thread) => thread.spaceId === space.id).sort(byActivity);
 
 function selectedProject() {
   const option = projectSelect.selectedOptions[0];
@@ -68,53 +94,90 @@ for (const [stage, label, defaultProvider, placeholder] of stageConfig) {
   details.append(node("summary", "Ajouter une consigne"), note);
   card.append(title, select, details);
   byId("roles").append(card);
-  roles.set(stage, { select, note });
-  card.addEventListener("change", saveSettings);
+  stageFields.set(stage, { select, note });
+  card.addEventListener("change", () => saveSettings(getStages()));
 }
 
-function getRoles() {
+function getStages() {
   const settings = { providers: {}, notes: {} };
-  for (const [stage, { select, note }] of roles) {
+  for (const [stage, { select, note }] of stageFields) {
     settings.providers[stage] = select.value;
     settings.notes[stage] = note.value;
   }
   return settings;
 }
 
-function saveSettings() {
-  const settings = {
-    ...getRoles(), mode: strategy.value, dialogueMode: dialogueMode.value, rounds: rounds.value, maxCalls: maxCalls.value, maxCycles: maxCycles.value,
-    roles: { Codex: codexRole.value, Claude: claudeRole.value },
-  };
-  projectRoles.set(projectSelect.value, settings);
-  if (activeThread) { activeThread.settings = settings; touchConversation(activeThread); }
+function saveOwner() {
+  if (activeThread) touchConversation(activeThread); else if (activeSpace) saveSpacesNow();
+}
+
+/** Seuls les réglages modifiés sont enregistrés; les autres restent hérités du projet ou d'Orcheflow. */
+function saveSettings(values) {
+  const owner = activeThread ?? activeSpace;
+  if (!owner) return;
+  owner.settings = { ...owner.settings, ...values };
+  saveOwner();
 }
 
 function showStrategy() {
   strategy.querySelector('option[value="autonomous"]').hidden = demoMode;
+  const team = strategy.value === "team";
+  strategy.querySelector('option[value="team"]').hidden = !supportsTeams || !currentSpace();
+  byId("team-panel").hidden = !team;
+  byId("provider-roles").hidden = team;
   byId("dialogue-settings").hidden = strategy.value !== "dialogue";
   byId("roles").hidden = strategy.value !== "workflow";
   byId("autonomous-settings").hidden = strategy.value !== "autonomous";
   const autonomousDialogue = strategy.value === "dialogue" && dialogueMode.value === "autonomous";
   byId("rounds-label").hidden = autonomousDialogue;
   rounds.hidden = autonomousDialogue;
-  byId("max-calls-setting").hidden = !autonomousDialogue;
+  byId("max-calls-setting").hidden = !autonomousDialogue && !team;
   const autonomous = strategy.value === "autonomous";
+  byId("max-cycles-setting").hidden = !autonomous && !team;
   writeConsent.closest("label").hidden = demoMode || strategy.value === "workflow";
-  byId("write-consent-title").textContent = autonomous
+  byId("write-consent-title").textContent = team ? "Autoriser l’équipe à créer et modifier les fichiers de ce projet pour cette demande" : autonomous
     ? "Autoriser Claude à créer et modifier les fichiers de ce projet"
     : "Autoriser Codex à modifier ce projet pour ce tour";
-  byId("write-consent-help").textContent = autonomous
+  byId("write-consent-help").textContent = team
+    ? "Concerne les seules missions de réalisation et de correction, avec Codex comme avec Claude. Orcheflow lancera les scripts npm déclarés. Sans autorisation, les agents rédigent des propositions."
+    : autonomous
     ? "Claude pourra modifier ce workspace pendant la réalisation et les corrections. Orcheflow lancera les scripts npm déclarés."
     : "Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.";
   if (strategy.value === "workflow") writeConsent.checked = false;
+  showTeam();
 }
 
-function showRoleBriefs() {
-  for (const [field, target] of [[codexRole, "codex-brief"], [claudeRole, "claude-brief"]]) {
-    byId(target).textContent = roleBriefs.get(field.value.trim().toLocaleLowerCase("fr")) ??
-      "Le prompt suivra le rôle que vous indiquez.";
-  }
+/** Participants de la conversation et destinataire de la prochaine demande. */
+function showTeam() {
+  const space = currentSpace();
+  const team = strategy.value === "team";
+  byId("addressee-field").hidden = !team;
+  if (!team || !space) return;
+  const members = participantsOf(space, activeThread);
+  const active = space.agents.filter((agent) => agent.active);
+  const wanted = activeThread ? activeThread.targetAgentId : addressee.value;
+  addressee.replaceChildren(new Option("Toute l’équipe · Orcheflow choisit les agents utiles", ""), ...members.map((agent) => new Option(`${agent.name} · ${roleName(agent)}`, agent.id)));
+  addressee.value = members.some(({ id }) => id === wanted) ? wanted : "";
+  byId("team-summary").textContent = !active.length ? "Aucun agent actif. Créez ou activez un agent pour lancer une demande."
+    : !activeThread ? `${active.length} agent(s) actif(s). Chaque conversation peut limiter ses participants.`
+      : !members.length ? "Aucun participant. Cochez au moins un agent."
+        : activeThread.agentIds ? `${members.length} participant(s) sur ${active.length} agent(s) actif(s).` : "Tous les agents actifs participent.";
+  byId("participants").replaceChildren(...active.map((agent) => {
+    const label = node("label", undefined, "participant");
+    const box = node("input"); box.type = "checkbox"; box.checked = members.includes(agent); box.hidden = !activeThread;
+    box.onchange = () => { chooseParticipant(space, activeThread, agent.id, box.checked); touchConversation(); showTeam(); syncControls(); };
+    const words = node("span"); words.append(node("strong", agent.name), node("small", `${agent.provider} · ${roleName(agent)}`));
+    label.append(box, agentDot(agent), words);
+    return label;
+  }));
+}
+
+const roleName = (agent) => config?.roles.find((role) => role.id === agent.roleId)?.name ?? "Rôle introuvable";
+function agentDot(agent) {
+  const dot = node("span", undefined, "agent-dot");
+  dot.setAttribute("aria-hidden", "true");
+  dot.style.setProperty("--agent-color", agent.color);
+  return dot;
 }
 
 function setNotice(message = "") {
@@ -125,64 +188,123 @@ function setNotice(message = "") {
 function syncControls() {
   const running = Boolean(activeRequest);
   const locked = running || pickingProject;
-  const available = Boolean(activeThread);
+  const available = Boolean(activeThread || activeSpace);
+  const space = currentSpace();
   byId("send").disabled = locked || !available || !input.value.trim();
-  if (activeThread?.workspaceMissing) byId("send").disabled = true;
+  if (activeThread?.workspaceMissing || space?.archived || (activeSpace && !activeThread && activeSpace.folderMissing)) byId("send").disabled = true;
+  if (strategy.value === "team" && !participantsOf(space, activeThread).length) byId("send").disabled = true;
+  addressee.disabled = locked;
+  for (const control of document.querySelectorAll("#participants input, #space-home button")) control.disabled = locked;
+  byId("manage-agents").disabled = locked;
   byId("stop").hidden = !running;
   byId("new").disabled = locked || !available;
-  projectSelect.disabled = locked || !available;
+  byId("new-space").disabled = locked || !available;
+  projectSelect.disabled = locked || !activeThread;
   pickProject.disabled = locked;
   byId("change-workspace").disabled = locked;
-  byId("open-workspace").disabled = locked || !activeThread?.project?.id || activeThread?.workspaceMissing;
+  byId("open-workspace").disabled = locked || !currentFolder()?.id || activeThread?.workspaceMissing;
   for (const id of ["up-folder", "create-folder", "refresh-files"]) byId(id).disabled = locked || !activeThread?.project?.id || activeThread?.workspaceMissing;
   input.disabled = locked;
   writeConsent.disabled = locked;
-  for (const control of [strategy, dialogueMode, codexRole, claudeRole, rounds, maxCalls, maxCycles]) control.disabled = locked;
-  if (strategy.value === "dialogue" && (!codexRole.value.trim() || !claudeRole.value.trim())) {
-    byId("send").disabled = true;
-  }
-  for (const { select, note } of roles.values()) {
+  for (const control of Object.values(settingControls)) control.disabled = locked;
+  for (const { picker } of agentPickers) picker.disabled = locked || !config;
+  for (const { select, note } of stageFields.values()) {
     select.disabled = locked;
     note.disabled = locked;
   }
-  for (const button of byId("threads").querySelectorAll("button")) button.disabled = locked;
+  for (const button of document.querySelectorAll("#spaces button, #threads button, #context-bar button")) button.disabled = locked;
 }
 
 function historyList() {
-  const list = byId("threads");
-  list.replaceChildren();
   const query = searchInput.value.trim().toLocaleLowerCase("fr");
-  const ordered = [...conversations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
-  for (const thread of ordered.filter((item) => !query || `${item.title} ${item.project?.name ?? ""} ${item.turns.map((turn) => turn.message).join(" ")}`.toLocaleLowerCase("fr").includes(query))) {
-    const row = node("div", undefined, "thread-row");
-    const label = plainTitle(thread.title) || "Nouvelle conversation";
-    const button = node("button", undefined, "thread");
-    button.append(node("span", label, "thread-title"));
-    button.type = "button";
-    button.title = `${label} · ${thread.project?.name ?? "Projet"}`;
-    if (thread === activeThread) button.setAttribute("aria-current", "true");
-    button.onclick = () => activateConversation(thread);
-    const rename = node("button", "✎", "thread-action"); rename.type = "button"; rename.title = "Renommer";
-    rename.setAttribute("aria-label", `Renommer la conversation « ${label} »`);
-    rename.onclick = () => {
-      const title = window.prompt("Nom de la conversation", label);
-      if (title?.trim()) { thread.title = title.trim().slice(0, 100); touchConversation(thread); render(); }
-    };
-    const remove = node("button", "✕", "thread-action"); remove.type = "button"; remove.title = "Supprimer";
-    remove.setAttribute("aria-label", `Supprimer la conversation « ${label} »`);
-    remove.onclick = () => {
-      if (!window.confirm(`Supprimer la conversation « ${label} » ? Les fichiers du projet ne seront pas supprimés.`)) return;
-      conversations = conversations.filter((item) => item !== thread);
-      if (thread === activeThread) activeThread = undefined;
-      if (!activeThread && conversations.length) activateConversation([...conversations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]);
-      else if (!activeThread) startConversation(selectedProject());
-      saveConversationsNow(); render();
-    };
-    const actions = node("div", undefined, "thread-actions");
-    actions.append(rename, remove);
-    row.append(button, actions);
-    list.append(row);
+  const matches = (thread) => !query || `${thread.title} ${thread.project?.name ?? ""} ${spaceOf(thread)?.name ?? ""} ${thread.turns.map((turn) => turn.message).join(" ")}`.toLocaleLowerCase("fr").includes(query);
+  byId("threads").replaceChildren(...conversations.filter((thread) => !spaceOf(thread) && matches(thread)).sort(byActivity).map(threadRow));
+  const groups = spaces.map((space) => ({ space, threads: threadsOf(space).filter(matches) }))
+    .filter(({ space, threads }) => !query || threads.length || space.name.toLocaleLowerCase("fr").includes(query));
+  const group = ({ space, threads }) => spaceGroup(space, threads, Boolean(query));
+  const list = byId("spaces");
+  const archivesOpen = list.querySelector(".archives")?.open;
+  list.replaceChildren(...groups.filter(({ space }) => !space.archived).map(group));
+  if (!spaces.length) list.append(node("p", "Aucun projet pour l’instant.", "muted"));
+  const archived = groups.filter(({ space }) => space.archived);
+  if (archived.length) {
+    const block = node("details", undefined, "archives");
+    block.open = Boolean(query) || Boolean(archivesOpen) || archived.some(({ space }) => space === currentSpace());
+    block.append(node("summary", `Archivés · ${archived.length}`), ...archived.map(group));
+    list.append(block);
   }
+}
+
+function spaceIcon(space) {
+  const icon = node("span", space.icon, "space-icon");
+  icon.setAttribute("aria-hidden", "true");
+  icon.style.setProperty("--space-color", space.color);
+  return icon;
+}
+
+function spaceGroup(space, threads, searching) {
+  const open = searching || !space.collapsed;
+  const group = node("div", undefined, "space-group");
+  const row = node("div", undefined, "space-row");
+  const toggle = node("button", open ? "▾" : "▸", "thread-action"); toggle.type = "button";
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.setAttribute("aria-label", `${open ? "Replier" : "Déplier"} le projet « ${space.name} »`);
+  toggle.onclick = () => { space.collapsed = open; saveSpacesNow(); historyList(); syncControls(); };
+  const title = node("button", undefined, "thread space-title"); title.type = "button"; title.title = space.name;
+  title.append(spaceIcon(space), node("span", space.name, "thread-title"));
+  if (space === activeSpace && !activeThread) title.setAttribute("aria-current", "true");
+  title.onclick = () => openSpace(space);
+  row.append(toggle, title);
+  if (!space.archived) {
+    const add = node("button", "＋", "thread-action"); add.type = "button"; add.title = "Nouvelle conversation dans ce projet";
+    add.setAttribute("aria-label", `Nouvelle conversation dans « ${space.name} »`);
+    add.onclick = () => { space.collapsed = false; saveSpacesNow(); startConversation(space.folder, space); input.focus(); };
+    row.append(add);
+  }
+  group.append(row);
+  if (open) {
+    const list = node("div", undefined, "space-threads");
+    list.append(...(threads.length ? threads.map(threadRow) : [node("p", "Aucune conversation", "muted")]));
+    group.append(list);
+  }
+  return group;
+}
+
+function threadRow(thread) {
+  const row = node("div", undefined, "thread-row");
+  const label = plainTitle(thread.title) || "Nouvelle conversation";
+  const button = node("button", undefined, "thread");
+  button.append(node("span", label, "thread-title"));
+  button.type = "button";
+  button.title = `${label} · ${thread.project?.name ?? "Projet"}`;
+  if (thread === activeThread) button.setAttribute("aria-current", "true");
+  button.onclick = () => activateConversation(thread);
+  const rename = node("button", "✎", "thread-action"); rename.type = "button"; rename.title = "Renommer";
+  rename.setAttribute("aria-label", `Renommer la conversation « ${label} »`);
+  rename.onclick = () => {
+    const title = window.prompt("Nom de la conversation", label);
+    if (title?.trim()) { thread.title = title.trim().slice(0, 100); touchConversation(thread); render(); }
+  };
+  const remove = node("button", "✕", "thread-action"); remove.type = "button"; remove.title = "Supprimer";
+  remove.setAttribute("aria-label", `Supprimer la conversation « ${label} »`);
+  remove.onclick = () => {
+    if (!window.confirm(`Supprimer la conversation « ${label} » ? Les fichiers du projet ne seront pas supprimés.`)) return;
+    conversations = conversations.filter((item) => item !== thread);
+    const space = spaceOf(thread);
+    if (thread === activeThread) activeThread = undefined;
+    if (activeThread || activeSpace) { /* L'affichage courant reste valable. */ }
+    else if (space) openSpace(space);
+    else if (conversations.length) activateConversation([...conversations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]);
+    else startConversation(selectedProject());
+    saveConversationsNow(); render();
+  };
+  const actions = node("div", undefined, "thread-actions");
+  const move = node("button", "Déplacer", "thread-action thread-move"); move.type = "button"; move.title = "Déplacer vers un projet";
+  move.setAttribute("aria-label", `Déplacer la conversation « ${label} » vers un projet`);
+  move.onclick = () => openMove(thread);
+  actions.append(move, rename, remove);
+  row.append(button, actions);
+  return row;
 }
 
 function touchConversation(thread = activeThread) {
@@ -191,7 +313,7 @@ function touchConversation(thread = activeThread) {
   saveConversationsNow();
 }
 
-const modeLabels = { workflow: "Proposition, critique et révision", dialogue: "Dialogue", "autonomous-dialogue": "Dialogue autonome", autonomous: "Produit autonome" };
+const modeLabels = { workflow: "Proposition, critique et révision", dialogue: "Dialogue", "autonomous-dialogue": "Dialogue autonome", autonomous: "Produit autonome", team: "Équipe du projet" };
 const connectionCauses = {
   "idle-timeout": "aucune donnée reçue du service", "connect-failed": "connexion au service impossible",
   "stream-closed": "réponse coupée par le service ou le réseau", "rate-limited": "trop de requêtes", quota: "crédits ou quota épuisés",
@@ -316,16 +438,23 @@ function addProgress(turn, { kind, text, provider }) {
 function render() {
   const messages = byId("messages");
   const follow = nearBottom();
+  const focused = document.activeElement;
   messages.replaceChildren();
   const turns = activeThread?.turns ?? [];
-  byId("welcome").hidden = turns.length > 0;
+  const home = !activeThread && activeSpace;
+  byId("welcome").hidden = turns.length > 0 || Boolean(home);
+  byId("space-home").hidden = !home;
+  byId("space-defaults").hidden = !home;
+  if (home) renderSpaceHome(home);
   for (const turn of turns) {
     const user = node("article", undefined, "message user");
-    user.append(node("span", "Vous", "message-label"), node("p", turn.message));
+    user.append(node("span", turn.target ? `Vous → ${turn.target}` : "Vous", "message-label"), node("p", turn.message));
+    if (turn.mode === "team") { messages.append(user, ...teamTurn(turn)); continue; }
     if (turn.mode === "dialogue" || turn.mode === "autonomous-dialogue") {
       messages.append(user);
       // Une fois l'exécution finie, le déroulé replié laisse la place aux réponses.
       if (turn.progress?.length && turn.state !== "running") messages.append(progressBlock(turn));
+      if (turn.agents && turn.state !== "running") messages.append(agentsBlock(turn));
       for (const exchange of turn.exchanges) {
         const bubble = node("article", undefined, `message agent ${exchange.provider === "Claude" ? "claude" : "codex"}`);
         const phase = exchange.isFinal ? "Synthèse" : `Tour ${exchange.round}`;
@@ -340,16 +469,7 @@ function render() {
           node("p", pending ? "Réponse en préparation…" : "Démarrage…"));
         messages.append(bubble);
       }
-      for (const clarification of turn.clarifications ?? []) {
-        const card = node("section", undefined, "clarification-history");
-        // Le formulaire rappelle déjà l'agent et la question.
-        if (!clarification.answerText && turn.question?.id === clarification.id && !turn.questionAnswered && !turn.error) card.append(questionForm(turn));
-        else {
-          card.append(node("strong", `Question de ${clarification.provider} · ${clarification.role}`), node("p", clarification.text));
-          if (clarification.answerText) card.append(node("p", clarification.answerText, "muted"));
-        }
-        messages.append(card);
-      }
+      messages.append(...clarificationCards(turn));
       if (turn.result) {
         const answer = node("article", undefined, "message assistant final");
         const statusLabel = { complete: "Critères satisfaits", "no-progress": "Arrêt faute de progrès", "limit-reached": "Plafond atteint" }[turn.result.status] ?? "Dialogue terminé";
@@ -364,6 +484,7 @@ function render() {
     }
     messages.append(user);
     if (turn.progress?.length) messages.append(progressBlock(turn));
+    if (turn.agents && turn.state !== "running") messages.append(agentsBlock(turn));
     const assistant = node("article", undefined, `message assistant${turn.result ? " final" : ""}`);
     assistant.append(node("span", "Orcheflow", "message-label"));
     if (turn.result) {
@@ -408,11 +529,136 @@ function render() {
   syncControls();
   saveConversationsNow();
   if (follow) scrollToBottom();
+  // Une réponse en cours de saisie garde le curseur quand le fil est mis à jour.
+  if (focused !== document.activeElement && messages.contains(focused)) focused.focus({ preventScroll: true });
 }
 
+function clarificationCards(turn) {
+  return (turn.clarifications ?? []).map((clarification) => {
+    const card = node("section", undefined, "clarification-history");
+    // Le formulaire rappelle déjà l'agent et la question.
+    if (!clarification.answerText && turn.question?.id === clarification.id && !turn.questionAnswered && !turn.error && !turn.result) card.append(questionForm(turn));
+    else {
+      card.append(node("strong", `Question posée par ${clarification.agentName ?? clarification.provider} · ${clarification.role}`), node("p", clarification.text));
+      if (clarification.answerText) card.append(node("p", clarification.answerText, "muted"));
+    }
+    return card;
+  });
+}
+
+const itemTypes = {
+  objective: "Objectif", question: "Question", feature: "Exigence", quality: "Qualité", constraint: "Contrainte", prohibition: "Interdiction", condition: "Condition",
+  expectation: "Attente", preference: "Préférence", deliverable: "Livrable", acceptance: "Critère d’acceptation", explanation: "Explication", decision: "Validation",
+};
+const itemStatuses = {
+  todo: "À traiter", "in-progress": "En cours", answered: "Répondu", met: "Satisfait", partial: "Partiellement satisfait", unmet: "Non satisfait", blocked: "Bloqué", "not-applicable": "Non applicable",
+};
+const missionStatuses = { pending: "En attente", started: "En cours", done: "Terminée", failed: "Échec", skipped: "Non réalisée", "not-applicable": "Sans objet" };
+
+function coverageBlock(turn) {
+  const { items, agents } = turn.team;
+  const block = node("details", undefined, "coverage");
+  const handled = items.filter(({ status }) => ["answered", "met", "not-applicable"].includes(status)).length;
+  const list = node("ul");
+  list.append(...items.map((item) => {
+    const line = node("li");
+    line.dataset.status = item.status;
+    line.append(node("strong", itemStatuses[item.status]), ` · ${itemTypes[item.type]}${item.required ? "" : " facultative"} · ${item.text}`);
+    const who = agents[item.agentId];
+    const detail = [item.evidence, item.note, who && (item.verified ? `Contrôlé par ${who}.` : `Selon ${who}.`)].filter(Boolean).join(" ");
+    if (detail) line.append(node("small", detail));
+    return line;
+  }));
+  block.append(node("summary", `Suivi de la demande · ${handled} élément(s) traité(s) sur ${items.length}`), list);
+  return block;
+}
+
+/** Une demande confiée à l'équipe : avancement, questions, réponse consolidée, puis le détail replié. */
+function teamTurn(turn) {
+  const running = turn.state === "running";
+  const parts = [];
+  if (turn.progress?.length) parts.push(progressBlock(turn));
+  if (!running && turn.agents) parts.push(agentsBlock(turn));
+  parts.push(...clarificationCards(turn));
+  const produced = (turn.team?.missions ?? []).filter(({ text }) => text);
+  if (produced.length) {
+    const block = node("details", undefined, "productions");
+    block.open = !turn.result && !running;
+    block.append(node("summary", `Productions des agents · ${produced.length}`), ...produced.map(({ agent, title, text }) => {
+      const bubble = node("article", undefined, "message agent");
+      bubble.style.setProperty("border-left-color", turn.team.colors?.[agent.id] ?? "");
+      bubble.append(node("span", `${agent.name} · ${agent.role} · ${agent.provider} · ${title}`, "message-label"), markdownView(text));
+      return bubble;
+    }));
+    parts.push(block);
+  }
+  if (turn.team?.items.length) parts.push(coverageBlock(turn));
+  if (turn.result) {
+    const answer = node("article", undefined, "message assistant final");
+    answer.append(node("span", `Orcheflow · ${turn.result.status === "partial" ? "Demande partiellement satisfaite" : "Demande traitée"}`, "message-label"), markdownView(turn.result.final));
+    if (turn.result.checks.length) {
+      const checks = node("details");
+      checks.append(node("summary", `Vérifications du projet · ${turn.result.checks.length}`), ...turn.result.checks.map(({ script, status, output }) => {
+        const line = node("div"); line.append(node("strong", `npm run ${script} · ${status === "passed" ? "réussite" : "échec"}`), node("pre", output)); return line;
+      }));
+      answer.append(checks);
+    }
+    const files = turn.result.changedFiles.length ? turn.result.changedFiles : turn.fileReferences ?? [];
+    if (files.length) answer.append(node("p", `Fichiers créés ou modifiés : ${files.join(", ")}`, "muted"));
+    if (turn.team?.canWrite === false) answer.append(node("p", "Lecture seule : l’équipe n’était pas autorisée à modifier les fichiers.", "muted"));
+    answer.append(node("p", `${turn.result.calls} appel(s)${turn.result.correctionCycles ? ` · ${turn.result.correctionCycles} reprise(s)` : ""}`, "muted"));
+    parts.push(answer);
+  }
+  if (turn.error) parts.push(node("p", turn.error, "notice failure"));
+  if (!parts.length) parts.push(node("p", "Démarrage…", "muted"));
+  return parts;
+}
+
+function showMissions(turn) {
+  byId("activity").replaceChildren(...(turn?.team?.missions ?? []).map(({ agent, title, status }) => {
+    const row = node("li", `${agent.name} · ${title} · ${missionStatuses[status]}`);
+    const mark = { started: "active", done: "done", failed: "failed" }[status];
+    if (mark) row.dataset.status = mark;
+    return row;
+  }));
+}
+
+function receiveTeam(record, turn) {
+  turn.team ??= { items: [], missions: [], agents: {}, colors: {} };
+  const { team } = turn;
+  if (record.agent) team.agents[record.agent.id] = record.agent.name;
+  if (record.items) team.items = record.items;
+  if (record.type === "team.analysis") byId("activity-summary").textContent = `${record.agent.name} analyse la demande…`;
+  if (record.type === "team.plan") {
+    team.missions = record.missions.map((mission) => ({ ...mission, status: "pending" }));
+    for (const { agent } of record.missions) team.agents[agent.id] = agent.name;
+  }
+  if (record.type === "team.mission") {
+    const { type: _type, ...values } = record;
+    const mission = team.missions.find(({ id }) => id === record.id);
+    if (mission) Object.assign(mission, values); else team.missions.push(values);
+    const { agent, title, status } = record;
+    logAgent(agent.provider, `${agent.name} · ${title} · ${missionStatuses[status]}${record.errorCode ? ` (${record.errorCode})` : ""}`, status === "failed" ? "error" : "info", turn);
+    byId("activity-summary").textContent = `${agent.name} · ${missionStatuses[status]}`;
+  }
+  if (record.type === "team.synthesis") byId("activity-summary").textContent = `${record.agent.name} rédige la réponse finale…`;
+  if (record.type === "team.agent-failed") logAgent(record.agent.provider, `${record.agent.name} · ${record.errorCode}`, "error", turn);
+  showMissions(turn);
+  render();
+}
+
+const questionForms = new Map();
+/** Le même formulaire est réutilisé à chaque affichage : la saisie n'est pas perdue quand une autre mission avance. */
 function questionForm(turn) {
+  const { id } = turn.question;
+  if (!questionForms.has(id)) questionForms.set(id, createQuestionForm(turn));
+  return questionForms.get(id);
+}
+
+function createQuestionForm(turn) {
   const form = node("form", undefined, "clarification");
-  form.append(node("strong", `Question de ${turn.question.provider} · ${turn.question.role}`));
+  form.append(node("strong", `Question posée par ${turn.question.agentName ?? turn.question.provider} · ${turn.question.role}`));
+  if (turn.question.context) form.append(node("p", turn.question.context, "muted"));
   form.append(node("p", turn.question.text));
   if (turn.question.kind === "free") {
     const field = node("textarea"); field.name = "free"; field.maxLength = 1200; field.required = true;
@@ -422,7 +668,9 @@ function questionForm(turn) {
       const label = node("label");
       const field = node("input"); field.type = turn.question.kind === "single" ? "radio" : "checkbox";
       field.name = "choice"; field.value = option; field.required = turn.question.kind === "single" && index === 0;
-      label.append(field, document.createTextNode(option)); form.append(label);
+      const words = node("span", option);
+      if (turn.question.consequences?.[index]) words.append(node("small", turn.question.consequences[index]));
+      label.append(field, words); form.append(label);
     }
     if (turn.question.allowOther) {
       const label = node("label");
@@ -473,10 +721,10 @@ function selectProject() {
 
 function newId() { return crypto.randomUUID(); }
 
-function startConversation(project = selectedProject()) {
+function startConversation(project = selectedProject(), space) {
   if (!project?.root) { setNotice("Choisissez un dossier avant de créer une conversation."); return; }
   const now = new Date().toISOString();
-  const thread = { id: newId(), title: "Nouvelle conversation", createdAt: now, updatedAt: now, project: { ...project, path: "" }, settings: {}, turns: [], state: "idle" };
+  const thread = { id: newId(), title: "Nouvelle conversation", createdAt: now, updatedAt: now, project: { ...project, path: "" }, settings: {}, turns: [], state: "idle", ...(space ? { spaceId: space.id, workspaceMissing: space.folderMissing } : {}) };
   conversations.unshift(thread);
   activateConversation(thread);
   saveConversationsNow();
@@ -484,22 +732,15 @@ function startConversation(project = selectedProject()) {
 
 function activateConversation(thread) {
   activeThread = thread;
-  if (thread.project?.id && [...projectSelect.options].some((option) => option.value === thread.project.id)) projectSelect.value = thread.project.id;
-  const settings = thread.settings ?? projectRoles.get(projectSelect.value);
-  for (const [stage, , defaultProvider] of stageConfig) {
-    roles.get(stage).select.value = settings?.providers?.[stage] ?? defaultProvider;
-    roles.get(stage).note.value = settings?.notes?.[stage] ?? "";
-  }
-  strategy.value = demoMode && settings?.mode === "autonomous" ? "dialogue" : settings?.mode ?? "dialogue";
-  codexRole.value = settings?.roles?.Codex ?? codexRole.defaultValue;
-  claudeRole.value = settings?.roles?.Claude ?? claudeRole.defaultValue;
-  rounds.value = settings?.rounds ?? "2";
-  dialogueMode.value = settings?.dialogueMode ?? "manual";
-  maxCalls.value = settings?.maxCalls ?? "6";
-  maxCycles.value = settings?.maxCycles ?? "2";
-  showStrategy(); showRoleBriefs();
+  activeSpace = undefined;
+  if (!spaceOf(thread) && thread.project?.id && [...projectSelect.options].some((option) => option.value === thread.project.id)) projectSelect.value = thread.project.id;
+  applySettings();
   input.value = "";
-  setNotice(thread.workspaceMissing ? `Le dossier sauvegardé n’est plus disponible : ${thread.project.root}. Choisissez un nouveau dossier.` : "");
+  setNotice(!thread.workspaceMissing ? "" : `Le dossier sauvegardé n’est plus disponible : ${thread.project.root}. Choisissez-en un autre avec « Changer de dossier… ».`);
+  refreshView();
+}
+
+function refreshView() {
   renderWorkspace();
   render();
   scrollToBottom();
@@ -507,14 +748,916 @@ function activateConversation(thread) {
   refreshFiles();
 }
 
+function applySettings() {
+  const setting = (key) => resolveSetting(config, currentSpace()?.settings, activeThread?.settings, key);
+  // Un consentement d'écriture ne suit jamais un changement de conversation ou de projet.
+  writeConsent.checked = false;
+  for (const [stage, , defaultProvider] of stageConfig) {
+    stageFields.get(stage).select.value = setting("providers")?.[stage] ?? defaultProvider;
+    stageFields.get(stage).note.value = setting("notes")?.[stage] ?? "";
+  }
+  for (const [key, control] of Object.entries(settingControls)) control.value = setting(key) ?? builtinSettings[key];
+  if (strategy.value === "team" && (!supportsTeams || !currentSpace())) strategy.value = config?.defaults.mode ?? builtinSettings.mode;
+  if (demoMode && strategy.value === "autonomous") strategy.value = "dialogue";
+  showStrategy(); showAgents();
+}
+
+const joinPath = (folder) => [folder.root, folder.path].filter(Boolean).join(folder.root.includes("\\") ? "\\" : "/");
+
+let spaceTab = "conversations";
+
+function openSpace(space, tab = "conversations") {
+  activeThread = undefined;
+  activeSpace = space;
+  spaceTab = tab;
+  applySettings();
+  input.value = "";
+  setNotice(space.archived ? "Ce projet est archivé. Restaurez-le pour lancer une exécution."
+    : space.folderMissing ? `Le dossier du projet n’est plus disponible : ${space.folder.root}. Choisissez-en un autre avec « Changer de dossier… ».` : "");
+  refreshView();
+  byId("chat-scroll").scrollTop = 0;
+}
+
+function textButton(label, action, className) {
+  const button = node("button", label, className); button.type = "button"; button.onclick = action;
+  return button;
+}
+
+function homeSection(title, action, ...content) {
+  const section = node("section", undefined, "home-section");
+  const heading = node("div", undefined, "home-heading");
+  heading.append(node("h2", title), ...(action ? [action] : []));
+  section.append(heading, ...content);
+  return section;
+}
+
+function renderSpaceHome(space) {
+  const title = node("div", undefined, "home-title");
+  const words = node("div");
+  words.append(node("h1", space.name), ...(space.description ? [node("p", space.description, "muted")] : []));
+  title.append(spaceIcon(space), words, ...(space.archived ? [textButton("Restaurer", () => archiveSpace(space, false))] : []));
+  const threads = threadsOf(space).map((thread) => {
+    const item = textButton(plainTitle(thread.title) || "Nouvelle conversation", () => activateConversation(thread), "home-item");
+    item.append(node("small", new Date(thread.updatedAt).toLocaleString()));
+    return item;
+  });
+  const picker = node("input"); picker.type = "file"; picker.multiple = true; picker.hidden = true;
+  picker.accept = referenceExtensions.map((extension) => `.${extension}`).join(",");
+  picker.onchange = () => addReferences(space, [...picker.files]);
+  const files = space.references.map((file) => {
+    const row = node("div", undefined, "home-file");
+    const view = textButton(file.name, () => {
+      byId("file-title").textContent = file.name;
+      byId("file-content").textContent = file.text;
+      byId("file-dialog").showModal();
+    }, "home-item");
+    view.append(node("small", `${file.text.length.toLocaleString("fr")} caractères`));
+    const remove = textButton("✕", () => {
+      if (!window.confirm(`Retirer « ${file.name} » du projet ? Le fichier d’origine n’est pas supprimé.`)) return;
+      space.references = space.references.filter((item) => item !== file);
+      saveSpacesNow(); render();
+    }, "thread-action");
+    remove.setAttribute("aria-label", `Retirer « ${file.name} »`);
+    row.append(view, remove);
+    return row;
+  });
+  const edit = (field) => textButton("Modifier", () => editSpace(space, field));
+  const tabs = node("nav", undefined, "config-tabs space-tabs"); tabs.setAttribute("aria-label", "Rubriques du projet");
+  const sections = {
+    conversations: ["Conversations", () => [homeSection("Conversations", undefined, ...(threads.length ? threads : [node("p", "Écrivez votre demande ci-dessous pour démarrer la première conversation.", "muted")]))]],
+    ...(supportsTeams ? { agents: ["Agents", () => [agentsSection(space)]] } : {}),
+    instructions: ["Instructions", () => [homeSection("Instructions", edit("instructions"), node("p", space.instructions || "Aucune instruction pour l’instant.", space.instructions ? "home-text" : "muted"),
+      node("p", "Transmises à tous les agents du projet, à chaque exécution.", "muted"))]],
+    files: ["Fichiers", () => [homeSection("Fichiers de référence", space.archived ? undefined : textButton("Ajouter", () => picker.click()), picker,
+      ...(files.length ? files : [node("p", "Aucun fichier. Ajoutez du Markdown, du texte, du JSON ou du code source.", "muted")]),
+      node("p", "Une copie est conservée dans ce navigateur. Les agents voient tous les noms, mais reçoivent seulement le contenu des fichiers nommés ou proches de votre demande.", "muted"))]],
+    memory: ["Mémoire", () => [homeSection("Mémoire partagée", edit("memory"), node("p", space.memory || "Mémoire vide.", "home-text"))]],
+    settings: ["Paramètres", () => [homeSection("Paramètres", edit("name"), node("p", `Dossier de travail : ${space.folder.root}`, "home-text"),
+      node("p", "Le mode de collaboration et les limites par défaut du projet se règlent dans le panneau de droite. Le nom, le dossier, l’archivage et la suppression se trouvent dans Modifier.", "muted"))]],
+  };
+  if (!sections[spaceTab]) spaceTab = "conversations";
+  tabs.append(...Object.entries(sections).map(([key, [label]]) => {
+    const tab = textButton(label, () => { spaceTab = key; renderSpaceHome(space); syncControls(); byId("space-home").querySelector('[aria-current="true"]')?.focus(); });
+    if (key === spaceTab) tab.setAttribute("aria-current", "true");
+    return tab;
+  }));
+  const folder = node("div", undefined, "home-folder");
+  folder.append(node("span", `Dossier de travail : ${space.folder.root}`), textButton("Changer de dossier…", changeFolder));
+  byId("space-home").replaceChildren(title, folder, tabs, ...sections[spaceTab][1]());
+}
+
+/** Remplace l'équipe d'un projet. L'ancienne revient si l'enregistrement échoue. */
+function saveAgents(space, agents) {
+  const previous = space.agents;
+  space.agents = agents;
+  if (saveSpacesNow()) return true;
+  space.agents = previous;
+  return false;
+}
+
+function refreshAgents() { render(); showStrategy(); syncControls(); }
+
+function agentsSection(space) {
+  const rows = space.agents.map((agent) => {
+    const row = configRow(agent.name, agent.active ? "Actif" : "Inactif", `${agent.provider} · ${roleName(agent)} · ${modelLabel(agent.provider, agent.model)}`,
+      ...(space.archived ? [] : [
+        named(textButton("Modifier", () => editAgent(space, agent)), `Modifier l’agent ${agent.name}`),
+        named(textButton("Dupliquer", () => editAgent(space, undefined, { ...agent, name: agentCopyName(space, agent.name) })), `Dupliquer l’agent ${agent.name}`),
+        named(textButton(agent.active ? "Désactiver" : "Activer", () => {
+          if (saveAgents(space, space.agents.map((item) => item === agent ? { ...agent, active: !agent.active, updatedAt: new Date().toISOString() } : item))) refreshAgents();
+        }), `${agent.active ? "Désactiver" : "Activer"} l’agent ${agent.name}`),
+        named(textButton("Supprimer", () => {
+          if (!window.confirm(`Supprimer l’agent « ${agent.name} » de ce projet ? Les conversations et ses productions passées sont conservées.`)) return;
+          const before = threadsOf(space).map((thread) => [thread, thread.agentIds, thread.targetAgentId]);
+          const agents = space.agents;
+          removeAgent(space, conversations, agent.id);
+          if (!saveSpacesNow()) {
+            space.agents = agents;
+            for (const [thread, agentIds, targetAgentId] of before) Object.assign(thread, { agentIds, targetAgentId });
+          }
+          refreshAgents();
+        }, "danger"), `Supprimer l’agent ${agent.name}`)]));
+    row.classList.toggle("inactive", !agent.active);
+    row.firstElementChild.firstElementChild.prepend(agentDot(agent));
+    if (agent.description) row.firstElementChild.append(node("p", agent.description, "muted"));
+    return row;
+  });
+  const list = node("div", undefined, "config-list"); list.append(...rows);
+  return homeSection("Agents", space.archived ? undefined : textButton("＋ Nouvel agent", () => editAgent(space)),
+    rows.length ? list : node("p", "Aucun agent. Créez-en un pour confier du travail à l’équipe.", "muted"),
+    node("p", "Une équipe peut réunir plusieurs agents du même fournisseur, du même modèle ou du même rôle. Un agent inactif garde sa configuration.", "muted"));
+}
+
+const agentForm = byId("agent-form");
+let editedAgent; // { space, agent } : `agent` est absent pour une création.
+const agentModel = createPicker(byId("agent-model"), "Modèle", () => modelOptions(agentForm.provider.value), () => agentModelNotice());
+const agentRole = createPicker(byId("agent-role"), "Rôle", () => roleOptions(), () => showAgentRole());
+
+function agentModelNotice(message = "") { byId("agent-model-notice").textContent = message; byId("agent-model-notice").hidden = !message; }
+function agentError(message = "") { byId("agent-error").textContent = message; byId("agent-error").hidden = !message; }
+function showAgentRole() {
+  const role = config.roles.find(({ id }) => id === agentRole.value);
+  byId("agent-role-details").hidden = !role;
+  byId("agent-role-view").replaceChildren(...(role ? [markdownView(role.instructions)] : []));
+}
+
+function editAgent(space, agent, draft = agent) {
+  if (activeRequest) return;
+  if (!config) { setNotice(restartNotice); return; }
+  editedAgent = { space, agent };
+  const values = draft ?? createAgent(space, {}, "", "");
+  byId("agent-dialog-title").textContent = agent ? "Modifier l’agent" : "Nouvel agent";
+  for (const field of ["name", "description", "provider", "instructions"]) agentForm[field].value = values[field];
+  agentForm.color.value = agent ? values.color : agentColors[space.agents.length % agentColors.length];
+  agentForm.active.checked = values.active;
+  agentModel.set(values.model);
+  agentRole.set(values.roleId);
+  showAgentRole(); agentModelNotice(); agentError();
+  byId("agent-role-details").open = byId("agent-preview").open = false;
+  byId("agent-dialog").showModal();
+  agentForm.name.focus();
+}
+
+agentForm.provider.onchange = () => {
+  const provider = agentForm.provider.value;
+  const previous = agentModel.value;
+  const compatible = compatibleModel(config, provider, previous);
+  agentModel.set(compatible ? previous : "");
+  agentModelNotice(compatible ? "" : `Le modèle « ${previous} » n’est pas proposé par ${provider}. Le modèle par défaut du fournisseur est sélectionné ; choisissez-en un autre si besoin.`);
+};
+byId("agent-preview").ontoggle = () => { byId("agent-preview-view").replaceChildren(markdownView(agentForm.instructions.value)); };
+agentForm.instructions.oninput = () => { if (byId("agent-preview").open) byId("agent-preview").ontoggle(); };
+byId("agent-manage-roles").onclick = () => openConfig("roles");
+byId("agent-cancel").onclick = () => byId("agent-dialog").close();
+agentForm.onsubmit = (event) => {
+  event.preventDefault();
+  const { space, agent } = editedAgent;
+  const values = {
+    name: agentForm.name.value.trim(), description: agentForm.description.value.trim(), provider: agentForm.provider.value, model: agentModel.value ?? "", roleId: agentRole.value,
+    instructions: agentForm.instructions.value.trim(), color: agentForm.color.value, active: agentForm.active.checked,
+  };
+  const problem = agentProblem(config, space, values, agent?.id);
+  if (problem) { agentError(problem); return; }
+  const now = new Date().toISOString();
+  const saved = saveAgents(space, agent ? space.agents.map((item) => item.id === agent.id ? { ...item, ...values, updatedAt: now } : item)
+    : [...space.agents, createAgent(space, values, now, newId())]);
+  if (!saved) { agentError("Enregistrement impossible : le stockage local est indisponible ou plein."); return; }
+  byId("agent-dialog").close();
+  refreshAgents();
+};
+byId("config-dialog").addEventListener("close", () => {
+  if (byId("agent-dialog").open) { agentRole.set(config?.roles.some(({ id }) => id === agentRole.value) ? agentRole.value : undefined); agentModel.set(agentModel.value); showAgentRole(); }
+  else if (activeSpace) refreshAgents(); else showTeam();
+});
+byId("manage-agents").onclick = () => { const space = currentSpace(); if (space) openSpace(space, "agents"); };
+addressee.onchange = () => {
+  if (!activeThread) return;
+  if (addressee.value) activeThread.targetAgentId = addressee.value; else delete activeThread.targetAgentId;
+  touchConversation();
+};
+
+async function addReferences(space, files) {
+  const refused = [];
+  let added = 0;
+  for (const file of files) {
+    const previous = space.references;
+    let problem;
+    try {
+      // Quatre octets au plus par caractère UTF-8 : inutile de lire un fichier plus gros.
+      const text = file.size > spaceLimits.fileChars * 4 ? undefined : new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+      problem = text === undefined ? "fichier trop volumineux" : referenceProblem(space, { name: file.name, text }, sensitiveNames);
+      if (!problem) {
+        space.references = [...previous.filter((item) => item.name !== file.name), { name: file.name, text, addedAt: new Date().toISOString() }];
+        if (!saveSpacesNow()) { space.references = previous; problem = "stockage local plein"; }
+      }
+    } catch { problem = "texte UTF-8 illisible"; }
+    if (problem) refused.push(`${file.name} (${problem})`); else added++;
+  }
+  render();
+  setNotice([added && `${added} fichier(s) ajouté(s) ou mis à jour.`, refused.length && `Refusé : ${refused.join(", ")}.`].filter(Boolean).join(" "));
+}
+
+/** Liste déroulante avec recherche. `getOptions` renvoie { value, label, detail, search } ; `undefined` est une valeur permise. */
+function createPicker(host, label, getOptions, onChange) {
+  const field = node("input");
+  field.id = `${host.id}-input`; field.type = "text"; field.autocomplete = "off"; field.spellcheck = false;
+  const title = node("label", label); title.htmlFor = field.id;
+  const list = node("div", undefined, "picker-list"); list.id = `${host.id}-list`; list.hidden = true;
+  list.setAttribute("role", "listbox"); list.setAttribute("aria-label", label);
+  const detail = node("p", undefined, "role-brief"); detail.id = `${host.id}-detail`;
+  for (const [name, value] of [["role", "combobox"], ["aria-autocomplete", "list"], ["aria-expanded", "false"], ["aria-controls", list.id], ["aria-describedby", detail.id]]) field.setAttribute(name, value);
+  let value;
+  let shown = [];
+  let active = -1;
+
+  function show() {
+    const option = getOptions().find((item) => item.value === value);
+    field.value = option?.label ?? "";
+    field.placeholder = option ? "" : "Choisir…";
+    detail.textContent = option?.detail ?? "";
+  }
+  function close() {
+    list.hidden = true; active = -1;
+    field.setAttribute("aria-expanded", "false"); field.removeAttribute("aria-activedescendant");
+    show();
+  }
+  function highlight(index) {
+    active = index;
+    [...list.children].forEach((item, position) => item.toggleAttribute("data-active", position === index));
+    const item = shown.length ? list.children[index] : undefined;
+    if (item) { field.setAttribute("aria-activedescendant", item.id); item.scrollIntoView({ block: "nearest" }); }
+    else field.removeAttribute("aria-activedescendant");
+  }
+  function choose(option) { value = option.value; close(); onChange(value); }
+  function open(query = "") {
+    shown = getOptions().filter((option) => matchesSearch(query, option.label, option.search ?? ""));
+    list.replaceChildren(...(shown.length ? shown.map((option, index) => {
+      const item = node("div", undefined, "picker-option"); item.id = `${list.id}-${index}`;
+      item.setAttribute("role", "option"); item.setAttribute("aria-selected", String(option.value === value));
+      item.append(node("span", option.label), ...(option.hint ? [node("small", option.hint)] : []));
+      // Le champ garde le focus jusqu'au choix.
+      item.onmousedown = (event) => event.preventDefault();
+      item.onclick = () => choose(option);
+      return item;
+    }) : [node("p", "Aucun résultat", "muted")]));
+    list.hidden = false;
+    field.setAttribute("aria-expanded", "true");
+    highlight(query ? 0 : shown.findIndex((option) => option.value === value));
+  }
+  field.onclick = () => { if (list.hidden) { field.select(); open(); } };
+  field.oninput = () => open(field.value);
+  field.onblur = close;
+  field.onkeydown = (event) => {
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      if (list.hidden) open();
+      else if (shown.length) highlight((active + (event.key === "ArrowDown" ? 1 : -1) + shown.length) % shown.length);
+    } else if (event.key === "Enter" && !list.hidden) {
+      event.preventDefault();
+      if (shown[active]) choose(shown[active]);
+    } else if (event.key === "Escape" && !list.hidden) { event.preventDefault(); event.stopPropagation(); close(); }
+  };
+  const box = node("div", undefined, "picker"); box.append(field, list);
+  host.replaceChildren(title, box, detail);
+  return {
+    set(next) { value = next; close(); },
+    get value() { return value; },
+    set disabled(disabled) { field.disabled = disabled; },
+  };
+}
+
+const roleOption = (role) => ({ value: role.id, label: role.name, hint: role.category, detail: role.description, search: `${role.category} ${role.description}` });
+const roleOptions = () => [...config?.roles ?? []].sort((a, b) => a.name.localeCompare(b.name, "fr")).map(roleOption);
+const providerDefault = "Modèle par défaut du fournisseur";
+const modelLabel = (provider, id) => id ? config.models[provider].find((model) => model.id === id)?.label ?? id : providerDefault;
+const accessNotice = "Accès avec votre abonnement non vérifié.";
+function modelOptions(provider) {
+  if (!config) return [];
+  return [
+    { value: "", label: providerDefault, detail: "Aucun modèle n’est imposé à la CLI." },
+    ...config.models[provider].map(({ id, label }) => ({ value: id, label, hint: id, detail: `${id}. ${accessNotice}`, search: id })),
+  ];
+}
+
+/** Choix « hérité » : décrit la valeur qui s'appliquera et le niveau dont elle vient. */
+function inheritedOption(field, provider) {
+  const agent = resolveAgent(config, activeThread ? spaceOf(activeThread)?.settings : undefined, undefined, provider);
+  const role = field === "roleIds";
+  const source = { projet: "du projet", Orcheflow: "d’Orcheflow" }[role ? agent.roleSource : agent.modelSource] ?? "du fournisseur";
+  return {
+    value: undefined, label: `Par défaut : ${role ? agent.role.name : modelLabel(provider, agent.model)}`, hint: `Réglage ${source}`,
+    detail: `${role ? agent.role.description : agent.model ? `${agent.model}. ${accessNotice}` : "Aucun modèle n’est imposé à la CLI."} Réglage ${source}.`,
+  };
+}
+
+function chooseAgent(field, provider, value) {
+  const owner = activeThread ?? activeSpace;
+  if (!owner) return;
+  owner.settings = chooseAgentSetting(owner.settings, field, provider, value);
+  saveOwner();
+  syncControls();
+}
+
+const agentPickers = providers.flatMap((provider) => [["roleIds", "role", "Rôle"], ["models", "model", "Modèle"]].map(([field, suffix, label]) => ({
+  field, provider,
+  picker: createPicker(byId(`${provider.toLowerCase()}-${suffix}`), `${label} de ${provider}`,
+    () => !config ? [] : [inheritedOption(field, provider), ...(field === "roleIds" ? roleOptions() : modelOptions(provider))],
+    (value) => chooseAgent(field, provider, value)),
+})));
+
+function showAgents() {
+  const settings = (activeThread ?? activeSpace)?.settings;
+  for (const { field, provider, picker } of agentPickers) {
+    const value = settings?.[field]?.[provider];
+    // Une valeur retirée de la bibliothèque revient au réglage hérité.
+    picker.set(field === "roleIds" && !config?.roles.some((role) => role.id === value) ? undefined : value);
+  }
+}
+
+/** Modifie la configuration globale. Rien ne change si l'enregistrement échoue. */
+function changeConfig(change) {
+  const previous = structuredClone(config);
+  const settings = [...spaces, ...conversations].map((owner) => [owner, owner.settings, owner.agents]);
+  change(config);
+  if (storage && saveConfig(storage, config)) { applySettings(); syncControls(); return true; }
+  config = previous;
+  for (const [owner, value, agents] of settings) { owner.settings = value; if (agents) owner.agents = agents; }
+  configMessage("Enregistrement impossible : le stockage local est indisponible ou plein.");
+  return false;
+}
+
+const configContent = byId("config-content");
+let configTab = "general";
+const roleFilter = { query: "", category: "" };
+
+function configMessage(message = "") { byId("config-message").textContent = message; byId("config-message").hidden = !message; }
+
+function openConfig(tab = configTab) {
+  document.querySelector(".config-tabs").hidden = !config;
+  if (config) showConfigTab(tab);
+  else configContent.replaceChildren(node("h3", "Redémarrage nécessaire"), node("p", restartNotice), node("p", "Ensuite, rechargez cette page. Vos conversations et vos projets sont conservés."));
+  if (!byId("config-dialog").open) byId("config-dialog").showModal();
+}
+
+function showConfigTab(tab) {
+  configTab = tab;
+  configMessage();
+  for (const button of document.querySelectorAll("[data-config-tab]")) {
+    if (button.dataset.configTab === tab) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
+  }
+  ({ general: showGeneral, roles: showRoles, models: showModels })[tab]();
+}
+
+function configPicker(id, label, getOptions, value, onChange) {
+  const host = node("div", undefined, "role"); host.id = id;
+  const picker = createPicker(host, label, getOptions, onChange);
+  picker.set(value);
+  return { host, picker };
+}
+
+const formActions = (...buttons) => { const row = node("div", undefined, "dialog-actions"); row.append(...buttons); return row; };
+const submitButton = (label) => { const button = node("button", label, "send"); button.type = "submit"; return button; };
+
+function showGeneral() {
+  const setDefault = (values) => changeConfig((next) => { Object.assign(next.defaults, values); });
+  const selects = Object.entries(settingControls).map(([key, control]) => {
+    const select = control.cloneNode(true); select.querySelector('option[value="team"]')?.remove(); select.id = `config-${key}`; select.disabled = false;
+    select.value = config.defaults[key] ?? builtinSettings[key];
+    select.onchange = () => setDefault({ [key]: select.value });
+    const label = node("label", { mode: "Mode de collaboration", dialogueMode: "Rythme du dialogue", rounds: "Allers-retours", maxCalls: "Plafond d’appels · dialogue autonome et équipes", maxCycles: "Cycles de correction · mode Produit et équipes" }[key]);
+    label.append(select);
+    return label;
+  });
+  const grid = node("div", undefined, "config-grid"); grid.append(...selects);
+  const agents = node("div", undefined, "config-grid");
+  agents.append(...providers.map((provider) => configPicker(`config-role-${provider}`, `Rôle de ${provider}`, roleOptions, config.defaults.roleIds[provider],
+    (value) => setDefault(chooseAgentSetting(config.defaults, "roleIds", provider, value))).host));
+  configContent.replaceChildren(
+    node("p", "Valeurs utilisées quand ni la conversation ni son projet ne les précisent. Les modèles par défaut se règlent dans l’onglet Modèles.", "muted"),
+    node("h3", "Rôles"), agents, node("h3", "Collaboration et limites"), grid);
+}
+
+function showRoles() {
+  const search = node("input"); search.type = "search"; search.placeholder = "Rechercher un rôle…"; search.value = roleFilter.query; search.setAttribute("aria-label", "Rechercher un rôle");
+  const categories = [...new Set(config.roles.map((role) => role.category))].sort((a, b) => a.localeCompare(b, "fr"));
+  if (!categories.includes(roleFilter.category)) roleFilter.category = "";
+  const filter = node("select"); filter.setAttribute("aria-label", "Filtrer par catégorie");
+  filter.append(new Option("Toutes les catégories", ""), ...categories.map((category) => new Option(category, category)));
+  filter.value = roleFilter.category;
+  const list = node("div", undefined, "config-list");
+  const refresh = () => {
+    const roles = config.roles.filter((role) => (!roleFilter.category || role.category === roleFilter.category) && matchesSearch(roleFilter.query, role.name, role.category, role.description))
+      .sort((a, b) => a.category.localeCompare(b.category, "fr") || a.name.localeCompare(b.name, "fr"));
+    list.replaceChildren(...(roles.length ? roles.map(roleRow) : [node("p", "Aucun rôle ne correspond.", "muted")]));
+  };
+  search.oninput = () => { roleFilter.query = search.value; refresh(); };
+  filter.onchange = () => { roleFilter.category = filter.value; refresh(); };
+  const tools = node("div", undefined, "config-tools");
+  tools.append(search, filter, textButton("＋ Nouveau rôle", () => editRole()));
+  refresh();
+  configContent.replaceChildren(tools, list);
+}
+
+function configRow(title, hint, detail, ...buttons) {
+  const row = node("article", undefined, "config-row");
+  const words = node("div");
+  const heading = node("strong", title); heading.append(node("small", hint));
+  words.append(heading, ...(detail ? [node("p", detail, "muted")] : []));
+  const actions = node("div", undefined, "config-actions"); actions.append(...buttons);
+  row.append(words, actions);
+  return row;
+}
+
+function named(button, label) { button.setAttribute("aria-label", label); return button; }
+
+function roleRow(role) {
+  return configRow(role.name, role.category, role.description,
+    named(textButton("Modifier", () => editRole(role)), `Modifier le rôle ${role.name}`),
+    named(textButton("Dupliquer", () => editRole(undefined, { ...role, name: copyName(config, role.name) })), `Dupliquer le rôle ${role.name}`),
+    named(textButton("Supprimer", () => deleteRole(role), "danger"), `Supprimer le rôle ${role.name}`));
+}
+
+function configField(label, name, value, { rows, max, list } = {}) {
+  const field = node(rows ? "textarea" : "input");
+  if (rows) field.rows = rows; else field.type = "text";
+  field.name = name; field.value = value ?? ""; field.required = true;
+  if (max) field.maxLength = max;
+  if (list) field.setAttribute("list", list);
+  const wrapper = node("label", label); wrapper.append(field);
+  return wrapper;
+}
+
+/** Construit des éléments, jamais du HTML : le texte d'un rôle ne peut pas injecter de balise. */
+function markdownView(text) {
+  const inline = (element, value) => {
+    for (const part of value.split(/(\*\*[^*]+\*\*|`[^`]+`)/)) {
+      element.append(part.startsWith("**") && part.length > 4 ? node("strong", part.slice(2, -2))
+        : part.startsWith("`") && part.length > 2 ? node("code", part.slice(1, -1)) : part);
+    }
+    return element;
+  };
+  const view = node("div", undefined, "markdown");
+  view.append(...parseMarkdown(text).map((block) => {
+    if (block.type === "heading") return inline(node(`h${Math.min(block.level + 2, 6)}`), block.text);
+    if (block.type === "p") return inline(node("p"), block.text);
+    if (block.type === "pre") return node("pre", block.text);
+    const list = node(block.type);
+    if (block.start) list.start = block.start;
+    list.append(...block.items.map((item) => inline(node("li"), item)));
+    return list;
+  }));
+  return view;
+}
+
+function editRole(role, draft = role) {
+  configMessage();
+  const form = node("form");
+  const categories = node("datalist"); categories.id = "role-categories";
+  categories.append(...[...new Set(config.roles.map((item) => item.category))].map((category) => new Option(category)));
+  const instructions = configField("Instructions pour l’agent (Markdown)", "instructions", draft?.instructions, { rows: 14, max: roleLimits.instructions });
+  const field = instructions.lastElementChild;
+  const preview = node("div", undefined, "role-preview"); preview.hidden = true; preview.tabIndex = 0;
+  preview.setAttribute("role", "region"); preview.setAttribute("aria-label", "Aperçu des instructions");
+  const toggle = textButton("Aperçu", () => showPreview(preview.hidden));
+  const showPreview = (shown) => {
+    if (shown) preview.replaceChildren(field.value.trim() ? markdownView(field.value) : node("p", "Aucune instruction.", "muted"));
+    preview.hidden = !shown; instructions.hidden = shown;
+    toggle.textContent = shown ? "Modifier le texte" : "Aperçu";
+  };
+  const preset = role && defaultRoles.find((item) => item.id === role.id);
+  const restore = textButton("Restaurer les instructions d’origine", () => {
+    if (!window.confirm(`Remplacer les instructions du rôle « ${role.name} » par celles d’Orcheflow ? Votre version sera perdue. L’historique des exécutions ne change pas.`)) return;
+    const now = new Date().toISOString();
+    if (changeConfig((next) => restoreInstructions(next.roles.find((item) => item.id === role.id), preset, now))) {
+      editRole(config.roles.find((item) => item.id === role.id));
+    }
+  });
+  const tools = node("div", undefined, "config-actions role-tools");
+  tools.append(...(preset && preset.instructions !== role.instructions ? [restore] : []), toggle);
+  form.noValidate = true; // roleProblem contrôle les champs, même quand l'aperçu cache le texte.
+  form.append(node("h3", role ? "Modifier le rôle" : "Nouveau rôle"),
+    configField("Nom", "name", draft?.name, { max: roleLimits.name }),
+    configField("Catégorie", "category", draft?.category, { max: roleLimits.category, list: categories.id }), categories,
+    configField("Description courte", "description", draft?.description, { max: roleLimits.description }),
+    tools, instructions, preview,
+    node("small", "Orcheflow ajoute à chaque agent ses instructions communes et ses règles de sécurité : inutile de les répéter ici. Un rôle ne donne aucun droit d’écriture ou d’exécution."),
+    ...(role ? [node("small", `Identifiant : ${role.id} · Créé le ${new Date(role.createdAt).toLocaleString()} · Modifié le ${new Date(role.updatedAt).toLocaleString()}`)] : []),
+    formActions(textButton("Annuler", () => showConfigTab("roles")), submitButton("Enregistrer")));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    // FormData convertit les fins de ligne en CRLF.
+    const values = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.replace(/\r\n/g, "\n").trim()]));
+    const problem = roleProblem(config, values, role?.id);
+    if (problem) { showPreview(false); configMessage(problem); return; }
+    // Enregistrer sans rien changer ne fait pas du rôle un rôle personnalisé.
+    if (role && Object.entries(values).every(([key, value]) => role[key] === value)) { showConfigTab("roles"); return; }
+    const now = new Date().toISOString();
+    const saved = changeConfig((next) => {
+      if (role) Object.assign(next.roles.find((item) => item.id === role.id), values, { updatedAt: now });
+      else next.roles.push({ id: newId(), ...values, createdAt: now, updatedAt: now });
+    });
+    if (saved) showConfigTab("roles");
+  };
+  configContent.replaceChildren(form);
+  form.elements.name.focus();
+}
+
+function usageText({ defaults, projects, conversations: threads, agents }) {
+  const names = (items, name) => items.slice(0, 5).map(name).join(", ") + (items.length > 5 ? "…" : "");
+  return [
+    defaults && "réglage par défaut d’Orcheflow",
+    projects.length && `${projects.length} projet(s) : ${names(projects, (space) => space.name)}`,
+    agents.length && `${agents.length} agent(s) : ${names(agents, ({ agent, space }) => `${agent.name} (${space.name})`)}`,
+    threads.length && `${threads.length} conversation(s) : ${names(threads, (thread) => plainTitle(thread.title))}`,
+  ].filter(Boolean).join(" ; ");
+}
+
+function deleteRole(role) {
+  configMessage();
+  if (config.roles.length === 1) { configMessage("La bibliothèque doit garder au moins un rôle."); return; }
+  const usage = usageText(usageOf(config, spaces, conversations, "roleIds", role.id));
+  const remove = (replacement) => {
+    const saved = changeConfig((next) => {
+      if (replacement) replaceUsage(next, spaces, conversations, "roleIds", role.id, replacement);
+      next.roles = next.roles.filter((item) => item.id !== role.id);
+    });
+    if (!saved) return;
+    if (replacement) { saveSpacesNow(); saveConversationsNow(); applySettings(); syncControls(); }
+    showConfigTab("roles");
+  };
+  if (!usage) {
+    if (window.confirm(`Supprimer définitivement le rôle « ${role.name} » ? L’historique des exécutions garde ses instructions.`)) remove();
+    return;
+  }
+  const form = node("form");
+  const { host, picker } = configPicker("config-replacement", "Rôle de remplacement", () => roleOptions().filter((option) => option.value !== role.id), undefined, () => configMessage());
+  form.append(node("h3", `Supprimer « ${role.name} »`), node("p", `Ce rôle est utilisé. ${usage}.`),
+    node("p", "Choisissez le rôle qui le remplacera pour les prochaines exécutions. L’historique ne change pas.", "muted"), host,
+    formActions(textButton("Annuler", () => showConfigTab("roles")), submitButton("Remplacer et supprimer")));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    if (!picker.value) { configMessage("Choisissez un rôle de remplacement."); return; }
+    remove(picker.value);
+  };
+  configContent.replaceChildren(form);
+}
+
+function showModels() {
+  configContent.replaceChildren(
+    node("p", "Cette liste est locale. L’ajout ou le retrait d’un modèle ne modifie rien chez le fournisseur. L’accès avec votre abonnement n’est pas vérifié : un modèle refusé fait échouer l’exécution.", "muted"),
+    ...providers.map((provider) => {
+      const section = node("section", undefined, "config-section");
+      const heading = node("div", undefined, "home-heading");
+      const update = textButton("Actualiser depuis la CLI", async () => {
+        update.disabled = true;
+        try {
+          const added = await importCodexModels();
+          showConfigTab("models");
+          configMessage(added ? `${added} modèle(s) ajouté(s), selon la CLI Codex.` : "La liste contient déjà tous les modèles annoncés par la CLI Codex.");
+        } catch (error) { configMessage(error.message); update.disabled = false; }
+      });
+      heading.append(node("h3", provider === "Codex" ? "OpenAI — Codex" : "Anthropic — Claude"),
+        ...(provider === "Codex" && canListModels ? [update] : []), textButton("＋ Ajouter", () => editModel(provider)));
+      const current = config.defaults.models[provider] ?? "";
+      const makeDefault = (id, label) => {
+        const button = named(textButton(current === id ? "✓ Par défaut" : "Par défaut", () => {
+          if (changeConfig((next) => { next.defaults.models[provider] = id; })) showConfigTab("models");
+        }), `Utiliser ${label} par défaut pour ${provider}`);
+        button.setAttribute("aria-pressed", String(current === id));
+        return button;
+      };
+      const list = node("div", undefined, "config-list");
+      list.append(configRow(providerDefault, "Choisi par la CLI", undefined, makeDefault("", providerDefault)),
+        ...config.models[provider].map((model) => configRow(model.label, model.id, undefined, makeDefault(model.id, model.label),
+          named(textButton("Modifier", () => editModel(provider, model)), `Modifier le modèle ${model.label}`),
+          named(textButton("Retirer", () => removeModel(provider, model), "danger"), `Retirer le modèle ${model.label}`))));
+      section.append(heading, list,
+        node("p", provider === "Codex" ? "La CLI Codex fournit sa liste sans lancer de génération." : "La CLI Claude ne fournit pas de liste. Les alias proposés sont ceux de sa documentation ; ajoutez un identifiant complet pour fixer une version.", "muted"));
+      return section;
+    }));
+}
+
+function editModel(provider, model) {
+  configMessage();
+  const form = node("form");
+  const label = configField("Nom affiché (facultatif)", "label", model?.label, { max: 80 });
+  label.firstElementChild.required = false;
+  form.append(node("h3", `${model ? "Modifier un" : "Ajouter un"} modèle ${provider}`),
+    configField("Identifiant technique", "id", model?.id, { max: 100 }), label,
+    node("small", `Transmis tel quel à la CLI avec ${provider === "Codex" ? "-m" : "--model"}.`),
+    formActions(textButton("Annuler", () => showConfigTab("models")), submitButton("Enregistrer")));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const id = form.elements.id.value.trim();
+    const problem = modelProblem(config, provider, id, modelPattern, model?.id);
+    if (problem) { configMessage(problem); return; }
+    const values = { id, label: form.elements.label.value.trim() || id };
+    const previousId = model?.id; // L'objet model change pendant l'enregistrement.
+    const saved = changeConfig((next) => {
+      if (!model) { next.models[provider].push(values); return; }
+      Object.assign(next.models[provider].find((item) => item.id === previousId), values);
+      if (id !== previousId) replaceUsage(next, spaces, conversations, "models", previousId, id, provider);
+    });
+    if (!saved) return;
+    if (model && id !== previousId) { saveSpacesNow(); saveConversationsNow(); applySettings(); syncControls(); }
+    showConfigTab("models");
+  };
+  configContent.replaceChildren(form);
+  form.elements.id.focus();
+}
+
+function removeModel(provider, model) {
+  const usage = usageText(usageOf(config, spaces, conversations, "models", model.id, provider));
+  if (!window.confirm(`Retirer « ${model.label} » de la liste locale ? Rien ne change chez le fournisseur.${usage ? ` Ce modèle est utilisé (${usage}) : ces réglages reviendront au modèle hérité ou à celui du fournisseur.` : ""}`)) return;
+  const saved = changeConfig((next) => {
+    replaceUsage(next, spaces, conversations, "models", model.id, undefined, provider);
+    next.models[provider] = next.models[provider].filter((item) => item.id !== model.id);
+  });
+  if (!saved) return;
+  saveSpacesNow(); saveConversationsNow(); applySettings(); syncControls();
+  showConfigTab("models");
+}
+
+async function importCodexModels() {
+  const { models } = await apiPost("/api/models/codex", {});
+  let added = 0;
+  if (!changeConfig((next) => { added = mergeModels(next, "Codex", models); next.codexImported = true; })) throw new Error("La liste n’a pas pu être enregistrée.");
+  return added;
+}
+
+/** Configuration réellement transmise pendant une exécution, figée au moment de l'appel. */
+function agentsBlock(turn) {
+  const block = node("details", undefined, "agents-used");
+  block.append(node("summary", `Agents : ${Object.entries(turn.agents).map(([provider, agent]) => [agent.name ?? provider, agent.role, agent.usedModels[0] ?? agent.requestedModel].filter(Boolean).join(" · ")).join(" — ")}`));
+  for (const [key, agent] of Object.entries(turn.agents)) {
+    const provider = agent.provider ?? key;
+    block.append(node("strong", `${agent.name ? `${agent.name} · ` : ""}${provider === "Codex" ? "OpenAI — Codex" : "Anthropic — Claude"}${agent.role ? ` · ${agent.role}` : ""}`),
+      node("p", `Modèle demandé : ${agent.requestedModel || providerDefault}. Modèle utilisé : ${agent.usedModels.join(", ") || "non communiqué par la CLI"}.`));
+    if (agent.instructions) block.append(node("pre", agent.instructions));
+    if (agent.extraInstructions) block.append(node("p", "Instructions complémentaires :"), node("pre", agent.extraInstructions));
+  }
+  return block;
+}
+
+for (const button of document.querySelectorAll("[data-config-tab]")) button.onclick = () => showConfigTab(button.dataset.configTab);
+byId("open-config").onclick = () => openConfig();
+byId("manage-roles").onclick = () => openConfig("roles");
+byId("config-close").onclick = () => byId("config-dialog").close();
+
+const spaceForm = byId("space-form");
+let editedSpace;
+let threadToAttach; // Conversation à déplacer dans le projet en cours de création.
+spaceForm.icon.append(...["📁", "💡", "💻", "🚀", "🛒", "📚", "🎓", "🎨", "📊", "🧪", "🔧", "🏠"].map((icon) => new Option(icon, icon)));
+
+function spaceError(message = "") { byId("space-error").textContent = message; byId("space-error").hidden = !message; }
+
+function listFolders(select, value) {
+  const options = [...projectSelect.options].map((option) => new Option(option.dataset.root, option.value));
+  if (!value) options.unshift(new Option("Choisissez un dossier…", ""));
+  select.replaceChildren(...options);
+  select.value = value ?? "";
+}
+
+function chosenFolder(select) {
+  const option = [...projectSelect.options].find((item) => item.value === select.value);
+  return option && { id: option.value, name: option.textContent, root: option.dataset.root };
+}
+
+/** Les conversations d'un projet suivent son dossier principal. */
+function applySpaceFolder(space) {
+  for (const thread of threadsOf(space)) Object.assign(thread, { project: { ...space.folder, path: "" }, workspaceMissing: Boolean(space.folderMissing) });
+  saveConversationsNow();
+}
+
+const folderForm = byId("folder-form");
+function folderError(message = "") { byId("folder-error").textContent = message; byId("folder-error").hidden = !message; }
+
+function changeFolder() {
+  if (activeRequest || pickingProject) return;
+  const space = currentSpace();
+  const missing = activeThread ? activeThread.workspaceMissing : space?.folderMissing;
+  listFolders(folderForm.folder, missing ? "" : currentFolder()?.id);
+  byId("folder-browse").hidden = pickProject.hidden;
+  byId("folder-effect").textContent = [
+    space ? `Ce dossier deviendra le dossier principal du projet « ${space.name} » et de ses ${threadsOf(space).length} conversation(s). Pour travailler dans un sous-dossier avec une seule conversation, utilisez plutôt « Fichiers du dossier » dans la barre latérale.`
+      : "Le changement s’applique à cette conversation seulement.",
+    "Aucun fichier n’est déplacé et les agents ne reçoivent aucune permission supplémentaire.",
+  ].join(" ");
+  folderError();
+  byId("folder-dialog").showModal();
+}
+
+folderForm.onsubmit = (event) => {
+  event.preventDefault();
+  const folder = chosenFolder(folderForm.folder);
+  if (!folder) { folderError("Choisissez un dossier."); return; }
+  const space = currentSpace();
+  if (space) {
+    const previous = { folder: space.folder, folderMissing: space.folderMissing };
+    Object.assign(space, { folder, folderMissing: false });
+    if (!saveSpacesNow()) { Object.assign(space, previous); folderError("Enregistrement impossible : le stockage local est indisponible ou plein."); return; }
+    if (previous.folder.root !== folder.root || previous.folderMissing) applySpaceFolder(space);
+  } else if (activeThread.project?.root !== folder.root || activeThread.workspaceMissing) {
+    Object.assign(activeThread, { project: { ...folder, path: "" }, workspaceMissing: false });
+    touchConversation();
+  }
+  byId("folder-dialog").close();
+  // Le message en cours de saisie est conservé; l'autorisation d'écriture, non.
+  const draft = input.value;
+  if (activeThread) activateConversation(activeThread); else openSpace(space);
+  input.value = draft; syncControls();
+  setNotice(`Dossier de travail : ${folder.root}`);
+};
+byId("folder-browse").onclick = async () => {
+  const browse = byId("folder-browse");
+  browse.disabled = true;
+  try {
+    const folder = await pickFolder();
+    if (folder) listFolders(folderForm.folder, folder.id);
+    folderError();
+  } catch (error) { folderError(error.message || "Impossible d’ouvrir le sélecteur de dossiers."); }
+  finally { browse.disabled = false; }
+};
+byId("folder-cancel").onclick = () => byId("folder-dialog").close();
+
+function editSpace(space, field) {
+  if (activeRequest) return;
+  editedSpace = space;
+  byId("space-dialog-title").textContent = space ? "Paramètres du projet" : "Nouveau projet";
+  for (const field of ["name", "description", "instructions"]) spaceForm[field].value = space?.[field] ?? "";
+  spaceForm.icon.value = space?.icon ?? "📁";
+  spaceForm.color.value = space?.color ?? "#7fb069";
+  spaceForm.memory.value = space?.memory ?? memoryTemplate;
+  listFolders(spaceForm.folder, space ? (space.folderMissing ? "" : space.folder.id) : (threadToAttach?.project ?? currentFolder())?.id);
+  byId("space-pick-folder").hidden = pickProject.hidden;
+  byId("space-delete").hidden = byId("space-archive").hidden = !space;
+  byId("space-archive").textContent = space?.archived ? "Restaurer" : "Archiver";
+  spaceError();
+  byId("space-dialog").showModal();
+  if (field) spaceForm[field].focus();
+}
+
+function archiveSpace(space, archived) {
+  space.archived = archived;
+  saveSpacesNow();
+  openSpace(space);
+}
+
+function moveConversation(thread, space) {
+  if (space) {
+    thread.spaceId = space.id;
+    thread.project = { ...space.folder, path: "" };
+    thread.workspaceMissing = Boolean(space.folderMissing);
+  } else delete thread.spaceId;
+  // Les participants appartenaient à l'équipe de l'ancien projet.
+  delete thread.agentIds; delete thread.targetAgentId;
+  saveConversationsNow();
+}
+
+spaceForm.onsubmit = (event) => {
+  event.preventDefault();
+  const folder = chosenFolder(spaceForm.folder);
+  const name = spaceForm.name.value.trim();
+  if (!name || !folder) { spaceError("Indiquez un nom et un dossier de travail."); return; }
+  const values = {
+    name, description: spaceForm.description.value.trim(), icon: spaceForm.icon.value, color: spaceForm.color.value,
+    instructions: spaceForm.instructions.value.trim(), memory: spaceForm.memory.value.trimEnd(),
+    folder, folderMissing: false,
+  };
+  const now = new Date().toISOString();
+  const space = editedSpace ?? { id: newId(), createdAt: now, settings: {}, references: [], archived: false };
+  const previous = { ...space };
+  Object.assign(space, values, { updatedAt: now });
+  if (!editedSpace) {
+    // Un nouveau projet est utilisable tout de suite. Ses deux premiers agents se modifient ou se suppriment.
+    if (supportsTeams && config) Object.assign(space, { settings: { mode: "team" }, agents: defaultTeam(config, space, now, newId) });
+    spaces.push(space);
+  }
+  if (!saveSpacesNow()) {
+    if (editedSpace) Object.assign(space, previous); else spaces.pop();
+    spaceError("Enregistrement impossible : le stockage local est indisponible ou plein.");
+    return;
+  }
+  if (previous.folder && (previous.folder.root !== space.folder.root || previous.folderMissing)) applySpaceFolder(space);
+  const attached = threadToAttach;
+  byId("space-dialog").close();
+  if (attached) finishMove(attached, space); else openSpace(space);
+};
+byId("space-dialog").addEventListener("close", () => { threadToAttach = undefined; });
+byId("space-pick-folder").onclick = async () => {
+  try {
+    const folder = await pickFolder();
+    if (folder) listFolders(spaceForm.folder, folder.id);
+    spaceError();
+  } catch (error) { spaceError(error.message || "Impossible d’ouvrir le sélecteur de dossiers."); }
+};
+byId("space-cancel").onclick = () => byId("space-dialog").close();
+byId("space-archive").onclick = () => { byId("space-dialog").close(); archiveSpace(editedSpace, !editedSpace.archived); };
+byId("space-delete").onclick = () => {
+  const space = editedSpace;
+  const threads = threadsOf(space);
+  if (!window.confirm(`Supprimer définitivement le projet « ${space.name} » ? Ses instructions, sa mémoire et ses copies de fichiers de référence seront effacées d’Orcheflow. Ses ${threads.length} conversation(s) deviendront indépendantes ; leurs échanges resteront visibles, sans être retransmis aux agents. Le dossier ${space.folder.root} et ses fichiers ne seront pas touchés.`)) return;
+  spaces = spaces.filter((item) => item !== space);
+  if (!saveSpacesNow()) { spaces.push(space); return; }
+  for (const thread of threads) moveConversation(thread);
+  byId("space-dialog").close();
+  activeSpace = undefined;
+  if (conversations.length) activateConversation([...conversations].sort(byActivity)[0]);
+  else startConversation(selectedProject());
+};
+
+const moveForm = byId("move-form");
+let movedThread;
+
+function openMove(thread) {
+  if (activeRequest) return;
+  movedThread = thread;
+  const source = spaceOf(thread);
+  moveForm.target.replaceChildren(
+    ...spaces.filter((item) => !item.archived && item !== source).map((item) => new Option(`${item.icon} ${item.name}`, item.id)),
+    new Option("＋ Nouveau projet…", "new"),
+    ...(source ? [new Option("Aucun projet (conversation indépendante)", "")] : []));
+  showMoveEffect();
+  byId("move-dialog").showModal();
+}
+
+function finishMove(thread, target) {
+  moveConversation(thread, target);
+  if (target?.collapsed) { target.collapsed = false; saveSpacesNow(); }
+  if (thread === activeThread) {
+    const draft = input.value;
+    activateConversation(thread);
+    input.value = draft; syncControls();
+  } else render();
+  if (thread !== activeThread || !thread.workspaceMissing) setNotice(target ? `Conversation déplacée. Le contexte de « ${target.name} » s’appliquera aux prochaines exécutions.` : "Conversation indépendante. Aucun contexte de projet ne sera transmis.");
+}
+
+function showMoveEffect() {
+  if (moveForm.target.value === "new") { byId("move-effect").textContent = "Vous allez créer le projet, puis la conversation y sera rattachée avec son contexte et son dossier."; return; }
+  const target = spaces.find((space) => space.id === moveForm.target.value);
+  const source = spaceOf(movedThread);
+  byId("move-effect").textContent = [
+    target ? `Les prochaines exécutions utiliseront les instructions, la mémoire, les fichiers de référence et le dossier de « ${target.name} » (${target.folder.root}).`
+      : "Les prochaines exécutions n’utiliseront plus aucun contexte de projet. Le dossier de travail reste le même.",
+    source && `Les échanges réalisés dans « ${source.name} » restent visibles ici, mais ne seront plus transmis aux agents.`,
+    "Les réglages choisis dans la conversation et les permissions ne changent pas ; les réglages hérités suivent la destination.",
+  ].filter(Boolean).join(" ");
+}
+moveForm.target.onchange = showMoveEffect;
+byId("move-cancel").onclick = () => byId("move-dialog").close();
+moveForm.onsubmit = (event) => {
+  event.preventDefault();
+  byId("move-dialog").close();
+  if (moveForm.target.value === "new") { threadToAttach = movedThread; editSpace(); return; }
+  finishMove(movedThread, spaces.find((space) => space.id === moveForm.target.value));
+};
+
+function renderContextBar() {
+  const bar = byId("context-bar");
+  bar.hidden = !activeThread;
+  if (!activeThread) return;
+  const space = spaceOf(activeThread);
+  const folder = activeThread.project;
+  const label = space ? textButton("", () => openSpace(space), "context-space") : node("strong", "Conversation indépendante");
+  if (space) label.append(spaceIcon(space), node("span", space.name));
+  bar.replaceChildren(label,
+    ...(space ? [node("span", `Dossier principal : ${space.folder.root}`)] : []),
+    node("span", `Dossier courant : ${space ? folder.path || "dossier principal" : joinPath(folder)}`));
+  bar.append(textButton("Changer de dossier…", changeFolder), textButton("Déplacer…", () => openMove(activeThread)));
+}
+
 function renderWorkspace() {
-  const project = activeThread?.project;
-  const display = project?.root ? [project.root, project.path].filter(Boolean).join(project.root.includes("\\") ? "\\" : "/") : "Dossier indisponible";
+  const project = currentFolder();
+  const space = currentSpace();
+  const display = project?.root ? joinPath(project) : "Dossier indisponible";
   byId("workspace-path").textContent = display;
   byId("workspace-path").title = display;
   byId("workspace-path").setAttribute("aria-label", `Dossier de travail : ${display}`);
   byId("open-workspace").disabled = !project?.id || activeThread?.workspaceMissing || Boolean(activeRequest);
-  byId("change-workspace").hidden = pickProject.hidden;
+  byId("change-workspace").hidden = !project;
+  byId("folder-setting").hidden = Boolean(space);
+  byId("file-explorer").hidden = !activeThread;
+  renderContextBar();
   renderBreadcrumbs();
 }
 
@@ -606,6 +1749,12 @@ function showContext(context) {
   if (!context) return;
   const names = context.documents.map(({ path, truncated }) => truncated ? `${path} (extrait)` : path).join(", ");
   target.textContent = `Transmis aux agents : ${context.fileCount}${context.filesTruncated ? "+" : ""} noms de fichiers. Contenu : ${names || "aucun"}.`;
+  if (context.space) {
+    const { name, instructions, memory, references } = context.space;
+    const shared = [instructions && "instructions", memory && "mémoire",
+      ...references.map((file) => file.truncated ? `${file.name} (extrait)` : file.name)].filter(Boolean);
+    target.textContent += ` Projet « ${name} » : ${shared.join(", ") || "aucun contexte défini"}.`;
+  }
 }
 
 function resetActivity(selectedTurn = activeThread?.turns.at(-1)) {
@@ -626,6 +1775,12 @@ function resetActivity(selectedTurn = activeThread?.turns.at(-1)) {
     byId("activity").replaceChildren(...rows);
     for (const exchange of selectedTurn?.exchanges ?? []) showDialogueTurn(exchange, true);
     if (selectedTurn?.result?.finishedEarly) markUnusedTurns();
+    if (selectedTurn?.report) showReport(selectedTurn.report);
+    else byId("activity-summary").textContent = selectedTurn?.error ?? "Aucune exécution en cours.";
+    return;
+  }
+  if ((selectedTurn?.mode ?? strategy.value) === "team") {
+    showMissions(selectedTurn);
     if (selectedTurn?.report) showReport(selectedTurn.report);
     else byId("activity-summary").textContent = selectedTurn?.error ?? "Aucune exécution en cours.";
     return;
@@ -692,16 +1847,40 @@ function showReport(report) {
 
 async function submit(event) {
   event.preventDefault();
-  if (activeRequest || pickingProject || !activeThread || !input.value.trim()) return;
+  if (activeRequest || pickingProject || !currentFolder() || !input.value.trim()) return;
+  if (!activeThread) {
+    // Depuis l'accueil d'un projet, l'envoi crée la conversation.
+    const draft = { text: input.value, consent: writeConsent.checked, target: addressee.value };
+    startConversation(activeSpace.folder, activeSpace);
+    input.value = draft.text;
+    writeConsent.checked = draft.consent;
+    if (strategy.value === "team" && draft.target) { activeThread.targetAgentId = draft.target; showTeam(); }
+    syncControls();
+  }
+  const space = spaceOf(activeThread);
+  if (space?.archived) return;
+  if (space && !sensitiveNames) { setNotice("Redémarrez le serveur Orcheflow : la version en cours d’exécution ne transmet pas encore le contexte des projets."); return; }
+  if (!config) { setNotice(restartNotice); return; }
   const allowCodexWrite = strategy.value === "dialogue" && writeConsent.checked;
   const allowProductWrite = strategy.value === "autonomous" && writeConsent.checked;
+  const members = strategy.value === "team" ? participantsOf(space, activeThread) : undefined;
+  if (members && !members.length) { setNotice("Aucun agent ne participe à cette conversation. Activez ou cochez au moins un agent."); return; }
+  const target = members?.find(({ id }) => id === activeThread.targetAgentId);
+  const allowTeamWrite = Boolean(members) && writeConsent.checked;
   if (strategy.value === "autonomous" && !allowProductWrite) {
     setNotice("Cochez l’autorisation d’écriture pour lancer le mode Produit autonome.");
     return;
   }
-  if (allowCodexWrite || allowProductWrite) {
+  if (members && !allowTeamWrite && !demoMode && (asksForFiles(input.value) || activeThread.turns.at(-1)?.team?.canWrite === false && activeThread.turns.at(-1).result?.status === "partial") &&
+      !window.confirm("L’équipe est en lecture seule : elle ne créera ni ne modifiera aucun fichier. L’autorisation est à recocher à chaque demande.\n\nEnvoyer quand même, pour obtenir une proposition ?")) {
+    setNotice("Demande non envoyée. Cochez « Autoriser l’équipe à créer et modifier les fichiers », puis envoyez.");
+    return;
+  }
+  if (allowCodexWrite || allowProductWrite || allowTeamWrite) {
     const projectName = [activeThread.project?.root, activeThread.project?.path].filter(Boolean).join(activeThread.project?.root?.includes("\\") ? "\\" : "/") || projectSelect.selectedOptions[0]?.textContent || "le dossier sélectionné";
-    const confirmation = allowProductWrite
+    const confirmation = allowTeamWrite
+      ? `Autoriser ${target ? target.name : `les agents participants (${members.map(({ name }) => name).join(", ")})`} à créer et modifier les fichiers de « ${projectName} » pour cette demande, durant les missions de réalisation et jusqu’à ${maxCycles.value} cycle(s) de correction ? Cela vaut pour Codex comme pour Claude. Orcheflow exécutera les scripts npm test, typecheck et build déclarés dans ce projet. Il n’installe pas les dépendances et ne démarre pas de serveur.`
+      : allowProductWrite
       ? `Autoriser Claude à créer et modifier les fichiers de « ${projectName} » durant l’implémentation et jusqu’à ${maxCycles.value} cycle(s) de correction ? Orcheflow exécutera les scripts npm test, typecheck et build déclarés dans ce projet.`
       : `Autoriser le premier appel Codex à modifier les fichiers de « ${projectName} » pour cette tâche ? Les appels suivants et Claude restent en lecture seule. Les fichiers touchés seront listés dans la réponse.`;
     if (!window.confirm(confirmation)) {
@@ -709,7 +1888,7 @@ async function submit(event) {
       return;
     }
   }
-  const history = activeThread.turns.slice(-3).flatMap((item) => [
+  const history = transmittedTurns(activeThread).flatMap((item) => [
     { role: "user", text: item.message.slice(0, 2400) },
     { role: "assistant", text: [
       String(item.result?.final ?? item.result?.summary ?? item.exchanges?.at(-1)?.text ?? item.error ?? "Exécution interrompue, aucun résultat final disponible."),
@@ -718,19 +1897,23 @@ async function submit(event) {
   ]);
   const turn = { message: input.value.trim(), mode: strategy.value === "dialogue" && dialogueMode.value === "autonomous" ? "autonomous-dialogue" : strategy.value, rounds: Number(rounds.value), maxCalls: Number(maxCalls.value), maxCycles: Number(maxCycles.value), exchanges: [] };
   turn.consoleEntries = [];
-  if (turn.mode === "dialogue" && (!codexRole.value.trim() || !claudeRole.value.trim())) return;
+  if (space) turn.spaceId = space.id;
+  if (members) turn.team = { canWrite: allowTeamWrite, items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
+  if (target) turn.target = target.name;
   if (!activeThread.project?.id || activeThread.workspaceMissing) { setNotice("Sélectionnez un dossier de travail accessible avant d’envoyer la demande."); return; }
   turn.state = "running";
   turn.startedAt = new Date().toISOString();
   activeThread.turns.push(turn);
   if (activeThread.turns.length === 1) activeThread.title = titleFromMessage(turn.message);
-  const settings = turn.mode === "dialogue" ? {
-    rounds: turn.rounds, roles: { Codex: codexRole.value, Claude: claudeRole.value },
-  } : turn.mode === "autonomous-dialogue" ? {
-    maxCalls: turn.maxCalls, roles: { Codex: codexRole.value, Claude: claudeRole.value },
-  } : getRoles();
-  activeThread.settings = { ...settings, mode: strategy.value, dialogueMode: dialogueMode.value, maxCalls: maxCalls.value, rounds: rounds.value, maxCycles: maxCycles.value, roles: { Codex: codexRole.value, Claude: claudeRole.value } };
-  const data = { projectId: activeThread.project.id, workspacePath: activeThread.project.path ?? "", message: turn.message, history, mode: turn.mode, allowCodexWrite, allowProductWrite, maxCycles: turn.maxCycles, ...settings };
+  const settings = { ...(turn.mode === "dialogue" ? { rounds: turn.rounds } : turn.mode === "autonomous-dialogue" ? { maxCalls: turn.maxCalls }
+    : members ? { maxCalls: turn.maxCalls, allowTeamWrite, agents: teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}) } : getStages()) };
+  if (!members) Object.assign(settings, { roles: {}, models: {} });
+  for (const provider of members ? [] : providers) {
+    const { role, model } = resolveAgent(config, space?.settings, activeThread.settings, provider);
+    settings.roles[provider] = { name: role.name, instructions: role.instructions };
+    settings.models[provider] = model;
+  }
+  const data = { projectId: activeThread.project.id, workspacePath: activeThread.project.path ?? "", message: turn.message, history, mode: turn.mode, allowCodexWrite, allowProductWrite, maxCycles: turn.maxCycles, ...settings, ...(space ? { space: spacePayload(space) } : {}) };
   writeConsent.checked = false;
   const controller = new AbortController();
   activeRequest = controller;
@@ -748,6 +1931,7 @@ async function submit(event) {
   function receive(record) {
     if (record.type === "debug") { logDebug(record, turn); return; }
     if (record.type === "progress") addProgress(turn, record);
+    if (record.type.startsWith("team.")) receiveTeam(record, turn);
     if (record.type === "product.status") {
       turn.productStatus = record.status;
       if (record.provider) {
@@ -770,6 +1954,15 @@ async function submit(event) {
       if (event.type === "stage.succeeded") logAgent(event.provider, `${event.stage} · réponse reçue en ${event.durationMs} ms`, "info", turn);
       if (event.type === "stage.failed") logAgent(event.provider, `${event.stage} · ${event.errorCode} après ${event.durationMs} ms`, "error", turn);
       if (event.type === "stage.retry_scheduled") logAgent(event.provider, `${event.stage} · relance planifiée (${event.nextAttempt})`, "info", turn);
+    }
+    if (record.type === "agent.call") {
+      turn.agents ??= {};
+      turn.agents[record.agent?.id ?? record.provider] = { ...(record.agent ? { name: record.agent.name, extraInstructions: record.agent.instructions } : {}), provider: record.provider, role: record.role?.name, instructions: record.role?.instructions, requestedModel: record.model, usedModels: [] };
+      logAgent(record.provider, `${record.agent ? `${record.agent.name} · ` : ""}${record.role ? `Rôle : ${record.role.name} · ` : ""}Modèle demandé : ${record.model || providerDefault}`, "info", turn);
+    }
+    if (record.type === "agent.model") {
+      turn.agents?.[record.agentId ?? record.provider]?.usedModels.push(record.model);
+      logAgent(record.provider, `Modèle utilisé : ${record.model}`, "info", turn);
     }
     if (record.type === "agent.retry") {
       const wait = `${record.delayMs / 1000} s`;
@@ -803,11 +1996,11 @@ async function submit(event) {
       if (row) { row.dataset.status = "failed"; row.textContent = `Tour ${record.round} · ${record.provider} · Interrompu`; }
     }
     if (record.type === "question") {
-      turn.question = { ...record.question, provider: record.provider, role: record.role };
+      turn.question = { ...record.question, provider: record.provider, role: record.role, agentName: record.agentName };
       turn.questionAnswered = false;
       turn.clarifications ??= [];
       turn.clarifications.push({ ...turn.question });
-      byId("activity-summary").textContent = `Question de ${record.provider} · réponse requise · ${record.calls} appel(s)`;
+      byId("activity-summary").textContent = `Question posée par ${record.agentName ?? record.provider} · réponse requise · ${record.calls} appel(s)`;
       render();
     }
     if (record.type === "question.answered") {
@@ -850,7 +2043,7 @@ async function submit(event) {
     if (record.report) {
       turn.report = record.report;
       if (turn.mode !== "autonomous-dialogue" || turn.result?.status === "complete") {
-        turn.state = record.report.status === "succeeded" ? "completed" : record.report.status;
+        turn.state = record.report.status !== "succeeded" ? record.report.status : turn.result?.status === "partial" ? "partial" : "completed";
       }
       turn.completedAt = new Date().toISOString();
       showReport(record.report);
@@ -894,6 +2087,15 @@ async function submit(event) {
     const after = await folderSnapshot();
     turn.fileReferences = after.filter((file) => before.get(file.path) !== `${file.size}:${file.modifiedAt}`).map((file) => file.path);
     delete turn.filesBefore;
+    if (space && turn.result) {
+      space.memory = rememberRun(space.memory, {
+        // Le titre de la conversation peut venir d'un autre projet; la demande, non.
+        date: new Date().toLocaleDateString("sv-SE"), title: titleFromMessage(turn.message),
+        status: { succeeded: "terminé", completed: "terminé", partial: "partiellement satisfait", complete: "critères satisfaits", "needs-input": "intervention requise", "limit-reached": "plafond atteint", "no-progress": "arrêt faute de progrès", failed: "échec" }[turn.state] ?? turn.state,
+        summary: turn.mode === "autonomous" ? `${turn.result.brief.vision} — ${turn.result.summary}` : turn.result.final,
+      });
+      saveSpacesNow();
+    }
     touchConversation();
     render();
     renderAgentConsoles();
@@ -927,6 +2129,28 @@ input.addEventListener("keydown", (event) => {
   }
 });
 projectSelect.addEventListener("change", selectProject);
+/** Ouvre le sélecteur Windows et ajoute le dossier choisi à la liste. */
+async function pickFolder() {
+  const response = await fetch("/api/projects/pick", { method: "POST" });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.message);
+  return data.project ? addFolder(data.project) : undefined;
+}
+
+function addFolder({ id, name, root }) {
+  let option = [...projectSelect.options].find((item) => item.value === id);
+  if (!option) { option = new Option(name, id); projectSelect.add(option); }
+  option.dataset.root = root;
+  return { id, name, root };
+}
+
+/** Retrouve un dossier enregistré par son chemin, car les identifiants changent à chaque démarrage du serveur. */
+async function restoreFolder(root) {
+  const known = [...projectSelect.options].find((option) => option.dataset.root?.toLocaleLowerCase() === root.toLocaleLowerCase());
+  return known ? { id: known.value, name: known.textContent, root: known.dataset.root }
+    : addFolder((await apiPost("/api/projects/register", { root })).project);
+}
+
 pickProject.addEventListener("click", async () => {
   if (activeRequest || pickingProject) return;
   pickingProject = true;
@@ -934,15 +2158,10 @@ pickProject.addEventListener("click", async () => {
   setNotice("Choisissez le dossier dans la fenêtre Windows.");
   syncControls();
   try {
-    const response = await fetch("/api/projects/pick", { method: "POST" });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message);
-    if (data.project) {
-      let option = [...projectSelect.options].find((item) => item.value === data.project.id);
-      if (!option) { option = new Option(data.project.name, data.project.id); projectSelect.add(option); }
-      option.dataset.root = data.project.root;
-      projectSelect.value = data.project.id;
-      if (activeThread) activeThread.project = { id: data.project.id, name: data.project.name, root: data.project.root, path: "" };
+    const folder = await pickFolder();
+    if (folder) {
+      projectSelect.value = folder.id;
+      if (activeThread) activeThread.project = { ...folder, path: "" };
       selectProject();
       saveConversationsNow();
     }
@@ -956,19 +2175,14 @@ pickProject.addEventListener("click", async () => {
     pickProject.focus();
   }
 });
-for (const control of [strategy, dialogueMode, codexRole, claudeRole, rounds, maxCalls, maxCycles]) {
+for (const [key, control] of Object.entries(settingControls)) {
   control.addEventListener("change", () => {
-    saveSettings();
+    saveSettings({ [key]: control.value });
     showStrategy();
     if (!activeThread?.turns.length) resetActivity();
     syncControls();
   });
 }
-for (const control of [codexRole, claudeRole]) control.addEventListener("input", () => {
-  saveSettings();
-  showRoleBriefs();
-  syncControls();
-});
 byId("new").onclick = () => {
   startConversation();
   input.value = "";
@@ -977,11 +2191,13 @@ byId("new").onclick = () => {
   resetActivity();
   input.focus();
 };
-searchInput.addEventListener("input", historyList);
-byId("change-workspace").onclick = () => pickProject.click();
+searchInput.addEventListener("input", () => { historyList(); syncControls(); });
+byId("new-space").onclick = () => editSpace();
+byId("change-workspace").onclick = changeFolder;
 byId("open-workspace").onclick = async () => {
-  if (!activeThread?.project?.id || activeRequest) return;
-  try { await apiPost("/api/folders/open", { projectId: activeThread.project.id, path: activeThread.project.path ?? "" }); }
+  const folder = currentFolder();
+  if (!folder?.id || activeRequest) return;
+  try { await apiPost("/api/folders/open", { projectId: folder.id, path: folder.path ?? "" }); }
   catch (error) { setNotice(error.message); }
 };
 byId("refresh-files").onclick = refreshFiles;
@@ -1008,13 +2224,40 @@ for (const button of document.querySelectorAll("[data-prompt]")) {
 try {
   const response = await fetch("/api/projects");
   if (!response.ok) throw new Error();
-  const config = await response.json();
-  roleBriefs = new Map(Object.entries(config.roleBriefs ?? {}));
-  projectSelect.replaceChildren(...config.projects.map(({ id, name, root }) => {
+  const server = await response.json();
+  projectSelect.replaceChildren(...server.projects.map(({ id, name, root }) => {
     const option = new Option(name, id); option.dataset.root = root; return option;
   }));
-  pickProject.hidden = !config.canPickFolder;
-  demoMode = config.demo === true;
+  pickProject.hidden = !server.canPickFolder;
+  demoMode = server.demo === true;
+  sensitiveNames = server.sensitiveNames;
+  modelPattern = server.modelPattern;
+  canListModels = server.canListModels === true;
+  if (server.defaultRoles) {
+    defaultRoles = server.defaultRoles;
+    config = storage && loadConfig(storage);
+    if (config) {
+      if (refreshDefaultRoles(config, defaultRoles)) saveConfig(storage, config);
+    } else {
+      const now = new Date().toISOString();
+      config = createConfig(server.defaultRoles, now);
+      migrateRoleNames(config, [...conversations, ...spaces], now, newId);
+      if (storage) { saveConfig(storage, config); saveSpacesNow(); saveConversationsNow(); }
+    }
+  }
+  supportsTeams = server.supportsTeams === true && Boolean(config);
+  if (supportsTeams && migrateTeams(config, spaces, conversations, new Date().toISOString(), newId)) {
+    // Les conversations d'abord : elles notent leur ancien mode avant que le projet passe au mode Équipe.
+    saveConversationsNow(); saveSpacesNow();
+  }
+  for (const space of spaces) {
+    try {
+      const folder = await restoreFolder(space.folder.root);
+      const check = await fetch(`/api/files?projectId=${encodeURIComponent(folder.id)}&path=`);
+      space.folder = folder;
+      space.folderMissing = !check.ok;
+    } catch { space.folderMissing = true; }
+  }
   if (demoMode) byId("mode-label").textContent = "Démonstration · agents simulés";
   for (const thread of conversations) {
     if (thread.turns.some((turn) => turn.state === "running")) {
@@ -1026,16 +2269,9 @@ try {
       }
       thread.updatedAt = new Date().toISOString();
     }
-    const root = thread.project.root;
-    let project = [...projectSelect.options].map((option) => ({ option, root: option.dataset.root })).find(({ root: candidate }) => candidate && candidate.toLocaleLowerCase() === root.toLocaleLowerCase());
     try {
-      if (!project) {
-        const registered = await apiPost("/api/projects/register", { root });
-        const option = new Option(registered.project.name, registered.project.id); option.dataset.root = registered.project.root; projectSelect.add(option);
-        project = { option, root: registered.project.root };
-      }
-      thread.project.id = project.option.value;
-      thread.project.root = project.option.dataset.root;
+      const { id, root } = await restoreFolder(thread.project.root);
+      Object.assign(thread.project, { id, root });
       const check = await fetch(`/api/files?projectId=${encodeURIComponent(thread.project.id)}&path=${encodeURIComponent(thread.project.path ?? "")}`);
       thread.workspaceMissing = !check.ok;
     } catch { thread.workspaceMissing = true; }
@@ -1043,6 +2279,9 @@ try {
   if (conversations.length) activateConversation([...conversations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]);
   else { projectSelect.selectedIndex = 0; startConversation(selectedProject()); }
   saveConversationsNow();
+  if (!config) setNotice(restartNotice);
+  // Une seule fois. Ensuite, la liste ne change que sur demande.
+  else if (canListModels && !config.codexImported) importCodexModels().catch(() => {});
 } catch {
   setNotice("Impossible de charger les projets. Vérifiez que le serveur Orcheflow est démarré.");
 }

@@ -62,8 +62,8 @@ test("UI : diffuse le workflow et utilise le projet et les rôles choisis", asyn
   assert.match(markup, /id="console-Codex"/);
   assert.match(markup, /id="console-Claude"/);
   assert.match(markup, /Équipe d’agents/);
-  assert.match(markup, /id="codex-role"[^>]+value="Product Owner"/);
-  assert.match(markup, /id="claude-role"[^>]+value="Ingénieur développeur"/);
+  for (const id of ["codex-role", "claude-role", "codex-model", "claude-model", "open-config", "manage-roles"]) assert.match(markup, new RegExp(`id="${id}"`));
+  for (const tab of ["general", "roles", "models"]) assert.match(markup, new RegExp(`data-config-tab="${tab}"`));
   assert.match(markup, /id="allow-codex-write" type="checkbox"/);
   assert.match(markup, /Autoriser Codex à modifier ce projet pour ce tour/);
   assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
@@ -514,7 +514,7 @@ test("UI : le mode Produit autonome transmet l’écriture à Claude et expose s
   const server = createUiServer([project], () => ({
     async Codex(prompt, _signal, access = "read-only") {
       calls.push({ provider: "Codex", access, prompt });
-      if (prompt.includes("Product Owner et architecte")) return JSON.stringify({
+      if (prompt.includes("cadrage exécutable")) return JSON.stringify({
         vision: "Une page exécutable", scope: ["Afficher le contenu"], acceptanceCriteria: ["La page affiche son titre"],
         assumptions: [], clarificationQuestions: [],
       });

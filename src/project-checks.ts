@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { addAbortListener } from "node:events";
 import { redact } from "./redact.js";
 
@@ -72,6 +73,19 @@ async function runScript(root: string, script: ProjectCheck["script"], signal?: 
     child.once("close", finish);
     if (signal?.aborted) abort();
   });
+}
+
+/** Vrai s'il manque une dépendance déclarée : les scripts échoueraient sans rien prouver. Comme Node, cherche aussi dans les dossiers parents. */
+export async function missingDependencies(root: string): Promise<boolean> {
+  try {
+    const { dependencies, devDependencies } = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
+    return Object.keys({ ...dependencies, ...devDependencies }).some((name) => {
+      for (let folder = root; ; folder = dirname(folder)) {
+        if (existsSync(join(folder, "node_modules", name))) return false;
+        if (dirname(folder) === folder) return true;
+      }
+    });
+  } catch { return false; }
 }
 
 /** Runs only recognized npm scripts that the selected project already declares. */

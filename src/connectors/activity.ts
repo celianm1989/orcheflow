@@ -1,4 +1,5 @@
 import { isAbsolute, relative, sep } from "node:path";
+import { modelPattern } from "../agent-role.js";
 import { isRecord } from "../errors.js";
 import { connectionCause, connectionStatus, eventName, safeDebug, type DebugObserver } from "./debug.js";
 
@@ -8,6 +9,8 @@ export type AgentActivity =
   | { kind: "explore" }
   | { kind: "read" | "created" | "edited" | "written" | "deleted" | "write-failed"; path?: string }
   | { kind: "retry"; attempt?: number }
+  /** Modèle nommé par la CLI dans une réponse reçue. Codex ne communique pas cette information. */
+  | { kind: "model"; model: string }
   /** Un outil capable de modifier le projet a démarré. L'appel ne doit plus être rejoué. */
   | { kind: "acting" };
 export type ActivityObserver = (activity: AgentActivity) => void;
@@ -46,6 +49,7 @@ export function readClaudeStream(observer: ActivityObserver, cwd: string, onDebu
     acted = true;
   };
   let pendingText: string | undefined;
+  let model: string | undefined;
   let response: Record<string, unknown> | undefined;
   return {
     get response() { return response; },
@@ -62,6 +66,10 @@ export function readClaudeStream(observer: ActivityObserver, cwd: string, onDebu
         return !acted;
       }
       if ((event.type !== "assistant" && event.type !== "user") || !isRecord(event.message) || !Array.isArray(event.message.content)) return;
+      if (event.type === "assistant" && typeof event.message.model === "string" && event.message.model !== model && modelPattern.test(event.message.model)) {
+        model = event.message.model;
+        emit({ kind: "model", model });
+      }
       for (const block of event.message.content as unknown[]) {
         if (!isRecord(block)) continue;
         if (event.type === "assistant" && block.type === "text" && typeof block.text === "string") {

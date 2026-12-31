@@ -4,7 +4,7 @@ Dernière mise à jour le 31 décembre 2026. Version 0.1.0.
 
 ## Étape actuelle
 
-**Historique local et explorateur de projet implémentés.** Les conversations et leur état sont persistés dans le profil navigateur; chaque conversation conserve son dossier et ses réglages. L’interface expose un explorateur rétractable, un fil d’Ariane et des routes serveur confinées au chemin canonique autorisé. Le mode Produit autonome et le dialogue autonome précédents sont conservés.
+**Équipes d’agents par projet, configuration des agents et espaces de travail par projet implémentés** (sections en fin de document). **Historique local et explorateur de projet implémentés.** Les conversations et leur état sont persistés dans le profil navigateur; chaque conversation conserve son dossier et ses réglages. L’interface expose un explorateur rétractable, un fil d’Ariane et des routes serveur confinées au chemin canonique autorisé. Le mode Produit autonome et le dialogue autonome précédents sont conservés.
 
 ## Étapes validées
 
@@ -28,9 +28,9 @@ Dernière mise à jour le 31 décembre 2026. Version 0.1.0.
 - L'observabilité locale est optionnelle. `onEvent` fournit des événements typés corrélés par `runId`. `ORCHEFLOW_OBSERVABILITY=1` les écrit en JSON sur stderr. Les événements décrivent les étapes et relances sans inclure les prompts, productions ou causes d'erreur brutes.
 - `ORCHEFLOW_EXECUTION_REPORT=1` écrit un rapport JSON de fin sur stderr. Il résume l'issue, les durées locales, les étapes atteintes et les appels de connecteurs, en distinguant les relances lancées des relances seulement planifiées.
 - Le [POC web local](docs/ui.md) expose la conversation et les rôles sans dépendance de frontend. Les projets sont enregistrés via une liste locale. Les CLI sont lancées sans shell dans le projet choisi pour ce mode.
-- Le mode Dialogue alterne Codex et Claude sur le projet sélectionné. Les titres de rôles sont modifiables, le nombre d'allers-retours est borné et chaque réponse est diffusée à l'interface dès la fin du tour.
+- Le mode Dialogue alterne Codex et Claude sur le projet sélectionné. Les rôles viennent de la bibliothèque globale, le nombre d'allers-retours est borné et chaque réponse est diffusée à l'interface dès la fin du tour.
 - Orcheflow lit une sélection bornée du projet choisi et la transmet aux agents dans ses modes textuels. Claude reste sans outil dans Dialogue et le workflow. Codex peut écrire seulement après autorisation de tour dans Dialogue. L’épuisement des crédits Codex est signalé par `QUOTA_EXHAUSTED`.
-- Le bouton **Choisir un dossier…** utilise le sélecteur Windows et ajoute le projet à la session locale. Les missions des rôles **Product Owner** et **Ingénieur développeur** suivent le rôle choisi. Les rôles personnalisés sont conservés par projet dans l'onglet.
+- Le bouton **Choisir un dossier…** utilise le sélecteur Windows et ajoute le projet à la session locale. Les rôles et modèles sont décrits dans la section « Configuration des agents ».
 - Codex reste en `read-only` par défaut. Une case et une confirmation demandent à l'utilisateur l'autorisation d'écriture pour le premier appel Codex du dialogue sur le projet sélectionné. L'appel utilise `workspace-write` sans ajouter de répertoire; les appels suivants, Claude, et le workflow en trois étapes restent en lecture seule. La consigne du premier appel demande une modification et une liste des fichiers touchés.
 - Un verrou en mémoire par chemin canonique interdit deux exécutions concurrentes sur le même projet. Les projets distincts restent indépendants. Une erreur de démarrage ou une fermeture confirmée libère le verrou. Un arrêt Codex autorisé non confirmé conserve le verrou jusqu'au redémarrage du serveur et arrête le dialogue avant Claude.
 - Le mode **Produit autonome** demande une seule confirmation d’écriture Claude par exécution. Codex cadre et revoit en lecture seule. Claude utilise `--safe-mode --restricted --strict-mcp-config`, les outils de fichiers `Read,Edit,Write,Glob,Grep` et `acceptEdits`, sans Bash ni outil réseau nommé. `maxCycles` est borné entre 0 et 3 (défaut 2).
@@ -163,3 +163,43 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - À la demande de Celia, trois relances après 30 s, 1 min et 1 min 30 remplacent la règle « aucune relance après un timeout », uniquement si aucun outil d’écriture n’a démarré et si l’arrêt précédent est confirmé.
 - Une coupure suivie de 2 min de silence arrête l’appel sans attendre 10 min.
 - Vérifications : 144 tests simulés réussis, 0 échec; typecheck réussi. Aucun appel LLM réel.
+
+## Espaces de travail par projet — 31 décembre 2026
+
+- Projets avec nom, description, icône, couleur, dossier, instructions, mémoire, fichiers de référence et configuration d’agents par défaut. Création, modification, archivage et suppression depuis l’interface (`web/ui.js`).
+- Persistance dans `localStorage`, clé `orcheflow.projects.v1`, à côté des conversations. Une conversation porte `spaceId`; sans cette valeur, elle est indépendante. Aucune migration des conversations existantes.
+- Dans le code, « space » désigne ce projet; `project` désigne toujours le dossier de travail.
+- `src/project-space.ts` valide le contexte reçu, choisit les fichiers utiles par comparaison de mots et fournit les consignes de priorité aux quatre modes. Le serveur ne conserve rien.
+- La mémoire est modifiable et reçoit une ligne par résultat, sans appel de modèle. Les tours d’un autre projet ne sont jamais retransmis.
+- Vérifications : 158 tests simulés réussis, 0 échec; typecheck réussi; parcours vérifié dans le navigateur avec des agents simulés. Aucun appel LLM réel.
+- Limites : copies de fichiers non synchronisées avec les originaux; quota du navigateur partagé avec les conversations.
+
+## Configuration des agents — 31 décembre 2026
+
+- Fenêtre **Configuration** (Général, Rôles, Modèles) et choix du rôle et du modèle par conversation ou par projet, pour tous les modes. Priorité : conversation, projet, Orcheflow, fournisseur.
+- `src/default-roles.ts` contient les 22 rôles initiaux, copiés une seule fois dans `localStorage` (clé `orcheflow.config.v1`). La logique de configuration est dans `web/conversation-store.js`.
+- `src/agent-role.ts` valide les rôles et les identifiants de modèles et fournit la règle de subordination. Les connecteurs passent `-m` ou `--model`.
+- `src/connectors/codex-models.ts` lit le catalogue de la CLI Codex sans génération. La liste Claude contient des alias documentés.
+- Chaque tour conserve le rôle, ses instructions, le modèle demandé et le modèle utilisé quand la CLI le communique.
+- Vérifications : 174 tests simulés réussis, 0 échec; typecheck réussi; parcours vérifié dans le navigateur avec des agents simulés. Le catalogue Codex a été lu avec la vraie CLI. Aucun appel LLM réel.
+- Limites : accès de l’abonnement aux modèles non vérifié; `codex exec --json` ne communique pas le modèle utilisé; le choix d’un modèle n’a pas été essayé avec un agent réel.
+
+## Profils des 22 rôles — 31 décembre 2026
+
+- Les 22 rôles prédéfinis ont un profil Markdown en huit rubriques (`src/default-roles.ts`). Les identifiants ne changent pas.
+- `commonInstructions` (`src/agent-role.ts`) est ajouté une fois à chaque prompt, dans tous les modes. Ordre : contraintes, instructions communes, rôle, projet, mission, données.
+- Le mode Produit ne donne plus d’identité fixe aux agents (« Tu es Product Owner… ») : seule la mission de l’étape est imposée, le rôle vient de la bibliothèque.
+- Au chargement, un rôle prédéfini jamais modifié (`createdAt` égal à `updatedAt`) reçoit le nouveau profil. Les rôles modifiés, personnalisés ou supprimés ne changent pas.
+- Aperçu Markdown et restauration des instructions d’origine dans la fiche d’un rôle.
+- Vérifications : 176 tests simulés, typecheck et parcours navigateur avec des agents simulés. Le test de fermeture des processus Windows peut échouer quand le PC est chargé. Aucun appel LLM réel.
+- Limite : l’effet des profils sur la qualité des réponses n’a pas été mesuré avec de vrais agents.
+
+## Équipes d’agents par projet — 31 décembre 2026
+
+- Chaque projet a sa propre équipe d’agents (nom, fournisseur, modèle, rôle, instructions, couleur, état). Les rôles restent dans la bibliothèque globale.
+- Nouveau mode `team` : `src/team-plan.ts` valide l’équipe et le plan, `src/team.ts` exécute les missions en séquence, reprend les éléments non satisfaits et compose la réponse finale. Les modes existants ne changent pas.
+- Orcheflow, et non un modèle, garantit que les questions explicites sont suivies, que les éléments obligatoires sont confiés à un agent et que les points non satisfaits figurent dans la réponse finale.
+- Écriture : une confirmation par demande, pour les missions de réalisation et de correction, Codex compris. Sinon, lecture seule.
+- Migration : deux agents Codex et Claude par projet existant. Historique et modes des conversations commencées conservés.
+- Vérifications : 211 tests simulés, typecheck et parcours navigateur avec des agents simulés. Aucun appel LLM réel.
+- Limites : qualité de l’analyse non mesurée avec de vrais agents ; missions séquentielles ; preuves déclarées par les agents hors scripts npm ; pas de fichier de relais dans ce mode ; historique soumis au quota de `localStorage`.

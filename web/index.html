@@ -11,33 +11,39 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="Orcheflow accueil"><span class="mark" aria-hidden="true">⌘</span>Orcheflow</a>
-    <div class="workspace-header"><span id="workspace-path">Dossier de travail en préparation</span><button id="open-workspace" type="button" disabled>Ouvrir le dossier</button><button id="change-workspace" type="button" hidden>Changer…</button></div>
+    <div class="workspace-header"><span id="workspace-path">Dossier de travail en préparation</span><button id="open-workspace" type="button" disabled>Ouvrir le dossier</button><button id="change-workspace" type="button" hidden>Changer de dossier…</button></div>
     <div class="top-status"><span class="status-dot"></span><span id="mode-label">Espace local</span></div>
   </header>
   <div class="workspace">
     <aside class="sidebar" aria-label="Projets et discussions">
-      <label class="eyebrow" for="project">Projet de travail</label>
-      <select id="project" class="project-select" disabled><option>Chargement…</option></select>
-      <button id="pick-project" class="pick-project" type="button" hidden>Choisir un dossier…</button>
+      <div id="folder-setting">
+        <label class="eyebrow" for="project">Dossier de travail</label>
+        <select id="project" class="project-select" disabled><option>Chargement…</option></select>
+        <button id="pick-project" class="pick-project" type="button" hidden>Choisir un dossier…</button>
+      </div>
       <button id="new" class="new-thread" type="button" disabled><span aria-hidden="true">＋</span> Nouvelle discussion</button>
       <label class="visually-hidden" for="conversation-search">Rechercher une conversation</label>
       <input id="conversation-search" class="conversation-search" type="search" placeholder="Rechercher une conversation…">
-      <div class="sidebar-heading">Discussions</div>
-      <nav id="threads" class="threads" aria-label="Discussions enregistrées"></nav>
+      <div class="sidebar-heading">Projets <button id="new-space" type="button" class="thread-action" title="Nouveau projet" aria-label="Nouveau projet" disabled>＋</button></div>
+      <nav id="spaces" class="threads spaces" aria-label="Projets et leurs conversations"></nav>
+      <div class="sidebar-heading">Conversations indépendantes</div>
+      <nav id="threads" class="threads" aria-label="Conversations indépendantes"></nav>
       <details id="file-explorer" class="file-explorer">
-        <summary>Fichiers du projet</summary>
+        <summary>Fichiers du dossier</summary>
         <div id="breadcrumbs" class="breadcrumbs"></div>
         <div class="explorer-actions"><button id="up-folder" type="button">Dossier parent</button><button id="create-folder" type="button">Nouveau dossier</button><button id="refresh-files" type="button">Actualiser</button></div>
         <div id="file-tree" class="file-tree" role="tree"></div>
       </details>
-      <div class="sidebar-foot">Historique conservé dans ce navigateur</div>
+      <div class="sidebar-foot"><button id="open-config" type="button"><span aria-hidden="true">⚙</span> Configuration</button>Historique conservé dans ce navigateur</div>
     </aside>
     <main class="conversation">
+      <div id="context-bar" class="context-bar" hidden></div>
       <div class="chat-scroll" id="chat-scroll">
+        <section id="space-home" class="space-home" aria-label="Accueil du projet" hidden></section>
         <section class="welcome" id="welcome">
           <div class="welcome-mark" aria-hidden="true">⌘</div>
           <h1>Sur quoi travaille-t-on&nbsp;?</h1>
-          <p>Choisissez un projet, composez votre équipe et envoyez une tâche à Orcheflow.</p>
+          <p>Choisissez un dossier ou un projet, composez votre équipe et envoyez une tâche à Orcheflow.</p>
           <div class="suggestions" aria-label="Exemples de demande">
             <button type="button" data-prompt="Propose un plan d’implémentation pour cette fonctionnalité : "><strong>Planifier une fonctionnalité</strong><span>Définir les étapes et les critères d’acceptation</span></button>
             <button type="button" data-prompt="Propose une stratégie de tests pour ce changement : "><strong>Préparer une stratégie de tests</strong><span>Prioriser les risques et les cas à couvrir</span></button>
@@ -48,6 +54,7 @@
       <div class="composer-area">
         <p id="notice" class="notice" role="status" hidden></p>
         <form id="composer" class="composer">
+          <label id="addressee-field" class="addressee" for="addressee" hidden>S’adresser à <select id="addressee"></select></label>
           <label for="message" class="visually-hidden">Votre message à Orcheflow</label>
           <textarea id="message" rows="2" maxlength="8000" placeholder="Écrivez votre message à Orcheflow…"></textarea>
           <div class="composer-actions">
@@ -60,28 +67,30 @@
           <input id="allow-codex-write" type="checkbox">
           <span><strong id="write-consent-title">Autoriser Codex à modifier ce projet pour ce tour</strong><small id="write-consent-help">Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.</small></span>
         </label>
-        <p class="composer-note">Orcheflow transmet aux agents la liste des fichiers du projet, ses documents de présentation et les fichiers que vous nommez. Les modifications autorisées de Codex sont limitées au dossier de travail sélectionné.</p>
+        <p class="composer-note">Orcheflow transmet aux agents la liste des fichiers du projet, ses documents de présentation et les fichiers que vous nommez. Les modifications autorisées sont limitées au dossier de travail sélectionné.</p>
       </div>
     </main>
     <aside class="settings" aria-label="Configuration du workflow">
       <h2>Équipe d’agents</h2>
+      <p id="space-defaults" class="muted" hidden>Configuration par défaut du projet. Ses conversations en héritent, sauf pour les réglages qu’elles précisent.</p>
+      <div id="team-panel" class="roles" hidden>
+        <p id="team-summary" class="role-brief"></p>
+        <div id="participants" class="participants" role="group" aria-label="Agents participant à la conversation"></div>
+        <button id="manage-agents" type="button" class="link-button">Gérer les agents du projet</button>
+      </div>
+      <div id="provider-roles" class="roles">
+        <div class="role"><div id="codex-role"></div><div id="codex-model"></div></div>
+        <div class="role"><div id="claude-role"></div><div id="claude-model"></div></div>
+        <button id="manage-roles" type="button" class="link-button">Gérer les rôles</button>
+      </div>
       <label class="mode-label" for="strategy">Mode de collaboration</label>
       <select id="strategy">
-        <option value="dialogue">Dialogue Codex ↔ Claude</option>
+        <option value="team" hidden>Équipe du projet · orchestration autonome</option>
+        <option value="dialogue" selected>Dialogue Codex ↔ Claude</option>
         <option value="workflow">Proposition, critique et révision</option>
         <option value="autonomous">Produit autonome · cadrage, code, vérification</option>
       </select>
       <div id="dialogue-settings" class="roles dialogue-settings">
-        <div class="role">
-          <label for="codex-role">Rôle de Codex</label>
-          <input id="codex-role" type="text" maxlength="120" value="Product Owner" aria-describedby="codex-brief" required>
-          <p id="codex-brief" class="role-brief"></p>
-        </div>
-        <div class="role">
-          <label for="claude-role">Rôle de Claude</label>
-          <input id="claude-role" type="text" maxlength="120" value="Ingénieur développeur" aria-describedby="claude-brief" required>
-          <p id="claude-brief" class="role-brief"></p>
-        </div>
         <label class="mode-label" for="dialogue-mode">Rythme du dialogue</label>
         <select id="dialogue-mode">
           <option value="manual" selected>Allers-retours personnalisés</option>
@@ -93,22 +102,24 @@
           <option value="2" selected>2 allers-retours · 4 appels</option>
           <option value="3">3 allers-retours · 6 appels</option>
         </select>
-        <div id="max-calls-setting" hidden>
-          <label class="mode-label" for="max-calls">Plafond d’appels (sécurité)</label>
-          <select id="max-calls">
-            <option value="4">4 appels</option><option value="6" selected>6 appels</option>
-            <option value="8">8 appels</option><option value="12">12 appels</option>
-          </select>
-          <p class="role-brief">Orcheflow s’arrête dès que les critères sont satisfaits. Le plafond évite les boucles et limite les appels.</p>
-        </div>
       </div>
       <div id="roles" class="roles dialogue-settings" hidden></div>
       <div id="autonomous-settings" class="roles" hidden>
-        <div class="role"><strong>Codex · Product Owner et reviewer</strong><p class="role-brief">Cadre les critères, puis vérifie le produit et les résultats des commandes.</p></div>
-        <div class="role"><strong>Claude · Ingénieur développeur</strong><p class="role-brief">Crée et corrige les fichiers du projet, sans outil de commande.</p></div>
+        <div class="role"><strong>Mission de Codex · cadrage et revue</strong><p class="role-brief">Cadre les critères, puis vérifie le produit et les résultats des commandes.</p></div>
+        <div class="role"><strong>Mission de Claude · réalisation</strong><p class="role-brief">Crée et corrige les fichiers du projet, sans outil de commande.</p></div>
+      </div>
+      <div id="max-calls-setting" hidden>
+        <label class="mode-label" for="max-calls">Plafond d’appels (sécurité)</label>
+        <select id="max-calls">
+          <option value="4">4 appels</option><option value="6" selected>6 appels</option>
+          <option value="8">8 appels</option><option value="12">12 appels</option>
+        </select>
+        <p class="role-brief">Orcheflow s’arrête dès que les critères sont satisfaits. Le plafond évite les boucles et limite les appels.</p>
+      </div>
+      <div id="max-cycles-setting" hidden>
         <label class="mode-label" for="max-cycles">Cycles de correction maximum</label>
         <select id="max-cycles"><option value="0">0 · aucun cycle</option><option value="1">1 cycle</option><option value="2" selected>2 cycles</option><option value="3">3 cycles</option></select>
-        <p class="role-brief">Orcheflow exécute uniquement les scripts npm déclarés test, typecheck et build, dans cet ordre. Il n’installe rien.</p>
+        <p class="role-brief">Après une écriture autorisée, Orcheflow exécute uniquement les scripts npm déclarés test, typecheck et build, dans cet ordre. Il n’installe rien.</p>
       </div>
       <section class="activity">
         <h2>Exécution</h2>
@@ -133,5 +144,85 @@
       </section>
     </aside>
   </div>
+  <dialog id="space-dialog" class="dialog" aria-labelledby="space-dialog-title">
+    <form id="space-form">
+      <h2 id="space-dialog-title">Nouveau projet</h2>
+      <div class="dialog-row">
+        <label>Icône <select name="icon"></select></label>
+        <label>Couleur <input name="color" type="color"></label>
+        <label class="grow">Nom <input name="name" type="text" maxlength="80" required></label>
+      </div>
+      <label>Description <input name="description" type="text" maxlength="300"></label>
+      <label>Dossier de travail principal <select name="folder" required></select></label>
+      <button id="space-pick-folder" type="button">Choisir un autre dossier…</button>
+      <small>Associer un dossier ne donne aucune permission aux agents. Si vous le changez, les conversations du projet utiliseront le nouveau.</small>
+      <label>Instructions permanentes <textarea name="instructions" rows="6" maxlength="8000" placeholder="Rôles, objectifs, contraintes, architecture, conventions, qualité, préférences…"></textarea></label>
+      <small>Transmises à chaque exécution du projet. Elles ne peuvent pas élargir les permissions des agents.</small>
+      <label>Mémoire partagée <textarea name="memory" rows="9" maxlength="12000"></textarea></label>
+      <small>Transmise à toutes les conversations du projet. Orcheflow y ajoute une ligne par résultat dans « État d’avancement » et garde les 10 dernières.</small>
+      <p id="space-error" class="notice" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button id="space-delete" type="button" class="danger">Supprimer</button>
+        <button id="space-archive" type="button">Archiver</button>
+        <button id="space-cancel" type="button">Annuler</button>
+        <button type="submit" class="send">Enregistrer</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="agent-dialog" class="dialog" aria-labelledby="agent-dialog-title">
+    <form id="agent-form" novalidate>
+      <h2 id="agent-dialog-title">Nouvel agent</h2>
+      <div class="dialog-row">
+        <label>Couleur <input name="color" type="color"></label>
+        <label class="grow">Nom <input name="name" type="text" maxlength="60" placeholder="Ex. Alice"></label>
+      </div>
+      <label>Description <input name="description" type="text" maxlength="300" placeholder="Facultative"></label>
+      <label>Fournisseur <select name="provider"><option value="Codex">Codex — OpenAI</option><option value="Claude">Claude — Anthropic</option></select></label>
+      <div id="agent-model" class="role"></div>
+      <p id="agent-model-notice" class="notice" role="status" hidden></p>
+      <div id="agent-role" class="role"></div>
+      <details id="agent-role-details"><summary>Consulter les instructions du rôle</summary><div id="agent-role-view"></div></details>
+      <button id="agent-manage-roles" type="button" class="link-button">Gérer les rôles</button>
+      <label>Instructions complémentaires (Markdown) <textarea name="instructions" rows="6" maxlength="4000" placeholder="Responsabilités propres à cet agent dans ce projet…"></textarea></label>
+      <details id="agent-preview"><summary>Aperçu</summary><div id="agent-preview-view"></div></details>
+      <small>Ces instructions complètent le rôle. Elles ne donnent aucun droit d’écriture ou d’exécution.</small>
+      <label class="check"><input name="active" type="checkbox"> Agent actif</label>
+      <p id="agent-error" class="notice" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="agent-cancel" type="button">Annuler</button><button type="submit" class="send">Enregistrer</button></div>
+    </form>
+  </dialog>
+  <dialog id="config-dialog" class="dialog config-dialog" aria-labelledby="config-title">
+    <div class="home-heading"><h2 id="config-title">Configuration</h2><button id="config-close" type="button">Fermer</button></div>
+    <nav class="config-tabs" aria-label="Rubriques de configuration">
+      <button type="button" data-config-tab="general">Général</button>
+      <button type="button" data-config-tab="roles">Rôles</button>
+      <button type="button" data-config-tab="models">Modèles</button>
+    </nav>
+    <p id="config-message" class="notice" role="alert" hidden></p>
+    <div id="config-content"></div>
+  </dialog>
+  <dialog id="folder-dialog" class="dialog" aria-labelledby="folder-title">
+    <form id="folder-form">
+      <h2 id="folder-title">Changer de dossier</h2>
+      <label>Dossier de travail <select name="folder" required></select></label>
+      <button id="folder-browse" type="button">Parcourir…</button>
+      <p id="folder-effect" class="muted"></p>
+      <p id="folder-error" class="notice" role="alert" hidden></p>
+      <div class="dialog-actions"><button id="folder-cancel" type="button">Annuler</button><button type="submit" class="send">Utiliser ce dossier</button></div>
+    </form>
+  </dialog>
+  <dialog id="move-dialog" class="dialog" aria-labelledby="move-title">
+    <form id="move-form">
+      <h2 id="move-title">Déplacer la conversation</h2>
+      <label>Destination <select name="target"></select></label>
+      <p id="move-effect" class="muted"></p>
+      <div class="dialog-actions"><button id="move-cancel" type="button">Annuler</button><button type="submit" class="send">Déplacer</button></div>
+    </form>
+  </dialog>
+  <dialog id="file-dialog" class="dialog" aria-labelledby="file-title">
+    <h2 id="file-title"></h2>
+    <pre id="file-content" tabindex="0"></pre>
+    <form method="dialog" class="dialog-actions"><button class="send">Fermer</button></form>
+  </dialog>
 </body>
 </html>

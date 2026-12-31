@@ -69,7 +69,7 @@ test("avancement : le mode Produit raconte relais, fichiers, contrôles, problè
   const server = createUiServer([{ id: "1", name: "Projet", root }], (_project, _codex, _claude, onActivity) => ({
     async Codex(prompt) {
       calls++;
-      if (prompt.includes("Product Owner et architecte")) return JSON.stringify({
+      if (prompt.includes("cadrage exécutable")) return JSON.stringify({
         vision: "Une liste simple", scope: [], acceptanceCriteria: ["Ajouter"], assumptions: ["Stockage local"], clarificationQuestions: [],
       });
       const met = ++reviews > 1;
@@ -149,8 +149,8 @@ test("avancement : dialogue et workflow montrent les relais, une erreur reste sa
   };
   const dialogue = { mode: "dialogue", rounds: 1, roles: { Codex: "Product Owner", Claude: "Ingénieur développeur" } };
   assert.deepEqual((await run(dialogue)).progress.slice(1).map(({ text }) => text), [
-    "Codex (Product Owner) analyse votre demande.",
-    "Codex passe le relais à Claude (Ingénieur développeur) pour la synthèse finale.",
+    "Codex, dans son rôle de Product Owner, analyse votre demande.",
+    "Codex passe le relais. Claude, dans son rôle d’Ingénieur développeur, rédige la synthèse finale.",
     "La réponse finale est prête.",
   ]);
   const workflow = await run({ mode: "workflow", providers: { Generator: "Codex", Critic: "Claude", Reviser: "Codex" }, notes: { Generator: "", Critic: "", Reviser: "" } });

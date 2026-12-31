@@ -22,11 +22,13 @@ const overviewFiles = [
   "package.json", "pyproject.toml", "requirements.txt", "go.mod", "cargo.toml", "pom.xml",
 ];
 // Names only. A secret pasted into an ordinary file is not detected.
-const sensitiveName = /secret|credential|password|passwd|token|api[-_ ]?key|^id_(rsa|dsa|ecdsa|ed25519)|service[-_]?account|\.(pem|key|pfx|p12|jks|keystore|kdbx|ppk|tfvars|tfstate)$/i;
+export const sensitiveName = /secret|credential|password|passwd|token|api[-_ ]?key|^id_(rsa|dsa|ecdsa|ed25519)|service[-_]?account|\.(pem|key|pfx|p12|jks|keystore|kdbx|ppk|tfvars|tfstate)$/i;
+
+export const isSensitiveName = (name: string): boolean => sensitiveName.test(name);
 
 function isExcluded(entry: Dirent): boolean {
   // Dotfiles cover .env, .git, .npmrc and most local tool settings.
-  return entry.name.startsWith(".") || sensitiveName.test(entry.name) ||
+  return entry.name.startsWith(".") || isSensitiveName(entry.name) ||
     (entry.isDirectory() && ignoredDirectories.has(entry.name.toLowerCase()));
 }
 
@@ -59,7 +61,7 @@ export async function listFiles(root: string, signal?: AbortSignal, max = { file
   return { files, filesTruncated: false };
 }
 
-function mentions(request: string, path: string): boolean {
+export function mentions(request: string, path: string): boolean {
   const name = path.split("/").at(-1)!;
   if (!name.includes(".")) return false;
   const escaped = name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

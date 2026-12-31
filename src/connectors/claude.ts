@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { classifyError, isRecord, OrcheflowError } from "../errors.js";
 import { readClaudeStream, type ActivityObserver } from "./activity.js";
 import type { DebugObserver } from "./debug.js";
-import { cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
+import { checkedModel, cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
 import type { AgentAccessMode } from "../dialogue.js";
 
 const baseArgs = [
@@ -15,10 +15,10 @@ const baseArgs = [
   "--no-session-persistence",
 ];
 
-export function claudeArgs(access: AgentAccessMode = "read-only", stream = false): string[] {
+export function claudeArgs(access: AgentAccessMode = "read-only", stream = false, model = ""): string[] {
   return [
     "-p", "--output-format", ...(stream ? ["stream-json", "--verbose"] : ["json"]),
-    ...baseArgs,
+    ...baseArgs, ...(model ? ["--model", checkedModel("Claude", model)] : []),
     "--tools", ...(access === "workspace-write" ? ["Read,Edit,Write,Glob,Grep"] : [""]),
     "--permission-mode", access === "workspace-write" ? "acceptEdits" : "dontAsk",
   ];
@@ -33,8 +33,9 @@ export async function callClaude(
   access: AgentAccessMode = "read-only",
   onActivity?: ActivityObserver,
   onDebug?: DebugObserver,
+  model?: string,
 ): Promise<string> {
-  const args = claudeArgs(access, Boolean(onActivity));
+  const args = claudeArgs(access, Boolean(onActivity), model);
   const stream = onActivity && readClaudeStream(onActivity, target?.cwd ?? process.cwd(), onDebug);
   const command = cliCommand(["claude", ...args]);
   // cmd.exe must receive the literal empty quotes. Keep this command static.

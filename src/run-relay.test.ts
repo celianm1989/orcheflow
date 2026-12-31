@@ -35,7 +35,7 @@ test("relais : transmet les fichiers et anomalies d’un agent à l’autre et c
   const statuses: string[] = [];
   const result = await runAutonomousProduct(input(root), {
     async Codex(prompt) {
-      if (prompt.includes("Product Owner et architecte")) {
+      if (prompt.includes("cadrage exécutable")) {
         assert.equal(existsSync(join(root, ".orcheflow")), false);
         return JSON.stringify(brief);
       }
@@ -139,7 +139,7 @@ test("relais : refuse une jonction hors du projet et signale l’échec sans arr
   mkdirSync(join(outside, "cible"));
   symlinkSync(join(outside, "cible"), join(root, ".orcheflow"), "junction");
   const result = await runAutonomousProduct(input(root), {
-    async Codex(prompt) { return JSON.stringify(prompt.includes("Product Owner et architecte") ? brief : met); },
+    async Codex(prompt) { return JSON.stringify(prompt.includes("cadrage exécutable") ? brief : met); },
     async Claude() { return "fait"; },
   }, () => {}, undefined, async () => passed, undefined, createRunRelay(root, "Courses"));
   assert.equal(result.status, "succeeded");

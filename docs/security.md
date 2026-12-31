@@ -41,7 +41,7 @@ codex exec --sandbox read-only -m gpt-6.2-sol --web-search disabled --no-read-me
 
 | Option | Effet attendu |
 | --- | --- |
-| `exec`, `-m gpt-6.2-sol`, `-` | Conservent l'exécution non interactive, le modèle et la lecture du prompt sur stdin. |
+| `exec`, `-m <modèle>`, `-` | Conservent l'exécution non interactive, le modèle et la lecture du prompt sur stdin. Le modèle est celui choisi dans l'interface, `gpt-6.2-sol` à défaut. Avec « Modèle par défaut du fournisseur », `-m` est omis. |
 | `--sandbox read-only` / `workspace-write` | Le mode normal est en lecture seule. `workspace-write` n'est passé qu'après consentement explicite dans l'IHM pour un tour et permet à Codex de modifier le workspace du dossier sélectionné. Les demandes hors workspace restent soumises à la politique héritée, sous réserve qu'une approbation soit disponible dans le lancement non interactif. |
 | `--web-search disabled` | Coupe la recherche web intégrée. |
 | `--no-read-memories` | Écarte les mémoires enregistrées pour ce nouveau prompt. Les instructions de projet et les autres sources de contexte restent à inventorier. |
@@ -62,6 +62,16 @@ Dans l'interface web, Orcheflow lit lui-même une sélection bornée de fichiers
 
 L'interface ajoute aussi `--skip-git-repo-check` à Codex, qui refuse sinon les dossiers hors Git. Cette option ne donne aucun droit d'écriture. Le mode d'écriture est contrôlé séparément : `read-only` par défaut, `workspace-write` après consentement explicite pour un tour. Le shell intégré reste désactivé.
 
+## Projets : instructions, fichiers et mémoire
+
+Le navigateur joint à une demande le seul contexte du projet de la conversation. Le serveur le valide (types, tailles, noms de fichiers sans chemin ni nom évoquant un secret), l'utilise pour cette exécution et ne le conserve pas. L'historique exclut les tours réalisés dans un autre projet.
+
+Les instructions du projet viennent de l'utilisateur et sont présentées comme des consignes subordonnées aux règles d'Orcheflow. Les droits n'en dépendent pas : ils viennent uniquement des options validées `allowCodexWrite` et `allowProductWrite` et des arguments passés aux CLI. La mémoire, qui peut contenir des extraits de réponses d'agents, et les fichiers de référence sont présentés comme des données. Un modèle peut malgré tout se laisser influencer par leur contenu.
+
+Choisir le dossier d'un projet n'accorde aucun droit, et la case d'écriture est décochée à chaque changement de conversation ou de projet. Aucune route ne supprime de fichier : supprimer un projet n'efface que ses données dans le navigateur. Le filtre sur les noms ne détecte pas un secret écrit dans un fichier ordinaire, une instruction ou la mémoire ; ces textes sont envoyés aux fournisseurs.
+
+Deux projets associés au même dossier partagent son contenu. L'isolation porte sur le contexte géré par Orcheflow, pas sur le système de fichiers.
+
 ## Écriture dans un projet depuis l'interface
 
 Le serveur n'accepte qu'un booléen `allowCodexWrite` validé pour le mode Dialogue. Le navigateur envoie `false` par défaut. Si l'utilisateur coche l'option et confirme, la valeur `true` est liée à l'identifiant du projet validé par le serveur. Le dialogue la consomme au lancement du premier appel Codex : ce seul appel reçoit `--sandbox workspace-write` avec la racine canonique du projet comme répertoire courant. Le prompt de ce même appel demande d'effectuer la modification même avec le rôle Product Owner et de lister les fichiers touchés. Claude, les appels Codex suivants et le mode Proposition, critique et révision restent en lecture seule. Aucun répertoire supplémentaire n'est ajouté. L'autorisation est réinitialisée dans l'interface après l'envoi. La CLI directe et les appels Codex ailleurs dans le moteur restent en lecture seule par défaut.
@@ -69,6 +79,24 @@ Le serveur n'accepte qu'un booléen `allowCodexWrite` validé pour le mode Dialo
 Cette confirmation autorise les écritures dans le workspace pour le premier appel. Elle n'est pas une approbation fichier par fichier et les changements peuvent être appliqués sans autre prompt. La documentation locale de Codex indique que `workspace-write` peut demander une approbation hors du workspace ou pour un accès réseau. Le connecteur passe par `codex exec`; son aide locale n'expose pas de paramètre `--ask-for-approval`, et Orcheflow n'a pas de canal interactif pour recevoir et relayer une approbation pendant le processus. La politique/configuration existante est laissée intacte. Une opération nécessitant un consentement interactif supplémentaire peut échouer ou rester indisponible. Aucune approbation n'est contournée et aucun mode full-access n'est utilisé. [Modes d'approbation et sandbox](https://learn.chatgpt.com/docs/agent-approvals-security?surface=cli).
 
 Le serveur maintient un verrou en mémoire par chemin canonique du projet pendant toute l'exécution. Il refuse un second run sur le même projet avant la construction ou l'appel des connecteurs, et autorise des runs parallèles sur des projets distincts. L'échec avant démarrage du processus ou une fermeture confirmée libère le verrou. Si l'appel Codex autorisé est interrompu sans confirmation de fermeture, le verrou est gardé jusqu'au redémarrage du serveur; aucun agent suivant n'est appelé. Cet état n'est pas persistant sur disque. Le résultat dépend de la capacité du lanceur à observer `close` et ne prouve pas l'arrêt des processus détachés ou de la requête fournisseur.
+
+### Équipe d'un projet
+
+Un agent est une configuration, pas une autorisation. Ni son rôle, ni ses instructions, ni sa mission ne donnent un droit. Le serveur revalide chaque agent : identifiant, nom, fournisseur, modèle, rôle et tailles. Les connecteurs, leurs options et leurs protections ne changent pas, et les sous-agents natifs des CLI restent désactivés.
+
+`allowTeamWrite` est un booléen propre au mode Équipe, `false` par défaut. `allowCodexWrite` et `allowProductWrite` y sont refusés. S'il vaut `true`, les seules missions de réalisation et de correction reçoivent `workspace-write`. L'analyse, la revue et la synthèse restent en `read-only`. Contrairement au mode Dialogue, cette autorisation couvre plusieurs appels d'une même demande, Codex compris. La confirmation l'indique.
+
+Le verrou par dossier et sa conservation après un arrêt non confirmé s'appliquent. Une écriture interrompue après avoir modifié des fichiers retire le droit d'écriture au reste de la demande et n'est pas relancée. Le contenu produit par un agent est transmis aux suivants comme donnée : le risque d'injection décrit plus bas demeure.
+
+## Rôles et modèles choisis dans l'interface
+
+Un rôle est un texte, pas une permission. Son profil Markdown est transmis dans le champ JSON `agentRole`, après les contraintes de l'appel et les instructions communes. Une règle le subordonne à ces consignes : elles ne donnent ni outil, ni droit d'écriture, et ne changent ni la mission ni le format attendu. Les droits viennent uniquement de `allowCodexWrite`, de `allowProductWrite` et des arguments passés aux CLI. Un modèle peut malgré tout se laisser influencer par un rôle mal rédigé.
+
+Le serveur borne le nom (120 caractères) et les instructions (8 000 caractères) d'un rôle. Il valide chaque identifiant de modèle, et le connecteur le revalide juste avant le lancement : le premier caractère est une lettre ou un chiffre, puis seuls les lettres, chiffres et `. _ : / @ [ ] -` sont admis, 100 caractères au plus. Un identifiant ne peut donc ni devenir une autre option, ni contenir un espace ou un caractère interprété par `cmd.exe`. Il est passé avec `-m` pour Codex et `--model` pour Claude. La configuration globale des CLI et l'authentification ne sont pas modifiées.
+
+`codex debug models` lit le catalogue de la CLI sans lancer de génération. La commande peut interroger le service avec la session Codex existante ; en cas d'échec, Orcheflow lit le catalogue embarqué avec `--bundled`.
+
+Les rôles, les modèles et les instructions envoyées à chaque exécution sont conservés en clair dans `localStorage`. N'écrivez pas de secret dans un rôle. L'aperçu Markdown construit des éléments de texte et n'interprète jamais le HTML d'un rôle.
 
 ## Injection de prompts et risques résiduels
 

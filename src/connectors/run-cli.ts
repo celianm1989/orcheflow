@@ -1,6 +1,7 @@
 import { execFile, spawn, type ChildProcessWithoutNullStreams, type SpawnOptionsWithoutStdio } from "node:child_process";
 import { addAbortListener } from "node:events";
 import { join } from "node:path";
+import { modelPattern } from "../agent-role.js";
 import { throwIfCancelled, WorkflowCancelledError } from "../cancellation.js";
 import { classifyError, OrcheflowError, type LauncherTermination, type Provider } from "../errors.js";
 import { safeDebug, type DebugObserver } from "./debug.js";
@@ -16,6 +17,14 @@ export interface ProcessTarget {
   file: string;
   prefix?: string[];
   cwd: string;
+}
+
+/** Dernier contrôle avant la ligne de commande, qui peut passer par cmd.exe. */
+export function checkedModel(provider: Provider, model: string): string {
+  if (!modelPattern.test(model)) {
+    throw new OrcheflowError("INVALID_CONFIGURATION", { provider, message: `Identifiant de modèle ${provider} invalide.` });
+  }
+  return model;
 }
 
 export function cliCommand(args: readonly string[]): string {

@@ -1,3 +1,4 @@
+import type { AgentRole, AgentRoles } from "./agent-role.js";
 import type { AgentActivity } from "./connectors/activity.js";
 import type { AgentRetry } from "./connection-retry.js";
 import type { DialogueEvent } from "./dialogue.js";
@@ -5,19 +6,25 @@ import type { ErrorCode, Provider } from "./errors.js";
 import type { WorkflowEvent } from "./observability.js";
 import type { ProductResult, ProductStatus, ProductStep } from "./product-workflow.js";
 import { redact } from "./redact.js";
+import type { AgentRef, TeamEvent } from "./team.js";
 
 export type ProgressKind = "info" | "handoff" | "file" | "success" | "warning" | "error";
 export interface ProgressMessage { type: "progress"; kind: ProgressKind; text: string; provider?: Provider }
 
+/** Premier appel réel d'un agent, avec la configuration qui lui est transmise. */
+export interface AgentCall { type: "agent.call"; provider: Provider; role?: AgentRole; model?: string; agent?: { id: string; name: string; instructions: string } }
+
 /** Événements déjà diffusés à l'interface et utiles au récit de l'exécution. */
 export type NarratedRecord =
   | DialogueEvent
+  | TeamEvent
   | AgentRetry
+  | AgentCall
   | { type: "context"; fileCount: number; filesTruncated: boolean; documents: { path: string }[] }
   | { type: "event"; event: WorkflowEvent }
   | { type: "product.status"; status: ProductStatus; detail?: string; provider?: Provider }
   | { type: "product.result"; result: ProductResult }
-  | { type: "result" }
+  | { type: "result"; result?: object }
   | { type: "error"; diagnostic: { code: ErrorCode; provider?: Provider; timeoutMs?: number } };
 
 const maxText = 220;
@@ -44,8 +51,14 @@ function duration(ms: number): string {
 }
 
 /** Traduit les événements réels d'une exécution en messages courts. N'appelle aucun modèle. */
-export function createNarrator(language: "fr" | "en", emit: (message: ProgressMessage) => void) {
+export function createNarrator(language: "fr" | "en", emit: (message: ProgressMessage) => void, roles: AgentRoles = {}) {
   const t = (fr: string, en: string) => language === "en" ? en : fr;
+  /** « Claude, dans son rôle de Tech Lead, », ou le seul nom de l'agent sans rôle attribué. */
+  const who = (provider: Provider, role = roles[provider]?.name) => {
+    if (!role) return provider;
+    const name = excerpt(role, 60);
+    return t(`${provider}, dans son rôle ${/^[aeiouàâéèêîôû]/i.test(name) ? "d’" : "de "}${name},`, `${provider}, as ${name},`);
+  };
   let speaker: Provider | undefined;
   let alreadySaid = new Set<string>();
   let reads = 0;
@@ -60,38 +73,44 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
   }
 
   /** Début d'un appel : signale le relais si l'agent change. */
-  function startCall(provider: Provider, first: string, relayed: string) {
+  function startCall(provider: Provider, first: string, relayed?: string) {
     const relay = speaker !== undefined && speaker !== provider;
+    if (relay && (!relayed || roles[provider])) relayed = t(`${speaker} passe le relais. ${first}`, `${speaker} hands over. ${first}`);
     speaker = provider;
     alreadySaid = new Set();
     reads = 0;
     changed = new Map();
-    say(relay ? "handoff" : "info", relay ? relayed : first, provider);
+    say(relay ? "handoff" : "info", relay ? relayed! : first, provider);
   }
 
-  function activity(provider: Provider, item: AgentActivity) {
+  /** `name` : agent d'une équipe. Sinon, le fournisseur désigne l'agent. */
+  function activity(provider: Provider, item: AgentActivity, name: string = provider) {
     if (item.kind === "acting") return;
+    if (item.kind === "model") {
+      say("info", t(`${name} répond avec le modèle ${item.model}.`, `${name} is answering with the model ${item.model}.`), provider);
+      return;
+    }
     const path = "path" in item && item.path ? excerpt(item.path, 120) : undefined;
     switch (item.kind) {
       case "note":
         // Une réponse structurée est destinée à Orcheflow, pas au lecteur.
         if (!/^\s*[{[]/.test(item.text)) say("info", excerpt(item.text), provider);
         return;
-      case "plan": say("info", t(`Plan de ${provider} : `, `${provider}’s plan: `) + excerpt(item.text), provider); return;
-      case "explore": say("info", t(`${provider} parcourt les fichiers du projet.`, `${provider} is looking through the project files.`), provider); return;
+      case "plan": say("info", t(`Plan de ${name} : `, `${name}’s plan: `) + excerpt(item.text), provider); return;
+      case "explore": say("info", t(`${name} parcourt les fichiers du projet.`, `${name} is looking through the project files.`), provider); return;
       case "read":
-        if (++reads > maxReadsPerCall) say("info", t(`${provider} poursuit la lecture du projet.`, `${provider} keeps reading the project.`), provider);
-        else if (path) say("info", t(`${provider} lit ${path}.`, `${provider} is reading ${path}.`), provider);
+        if (++reads > maxReadsPerCall) say("info", t(`${name} poursuit la lecture du projet.`, `${name} keeps reading the project.`), provider);
+        else if (path) say("info", t(`${name} lit ${path}.`, `${name} is reading ${path}.`), provider);
         return;
       case "retry":
         say("warning", t(
-          `Le service de ${provider} ne répond pas correctement. ${provider} réessaie${item.attempt ? ` (tentative ${item.attempt})` : ""}.`,
-          `${provider}’s service is not responding properly. ${provider} is trying again${item.attempt ? ` (attempt ${item.attempt})` : ""}.`), provider);
+          `Le service de ${provider} ne répond pas correctement. ${name} réessaie${item.attempt ? ` (tentative ${item.attempt})` : ""}.`,
+          `${provider}’s service is not responding properly. ${name} is trying again${item.attempt ? ` (attempt ${item.attempt})` : ""}.`), provider);
         return;
       case "write-failed":
         say("warning", path
-          ? t(`${provider} n’a pas pu modifier ${path}.`, `${provider} could not change ${path}.`)
-          : t(`${provider} n’a pas pu modifier un fichier.`, `${provider} could not change a file.`), provider);
+          ? t(`${name} n’a pas pu modifier ${path}.`, `${name} could not change ${path}.`)
+          : t(`${name} n’a pas pu modifier un fichier.`, `${name} could not change a file.`), provider);
         return;
     }
     filesTouched = true;
@@ -103,7 +122,7 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       created: t("a créé", "created"), edited: t("a modifié", "edited"),
       written: t("a écrit", "wrote"), deleted: t("a supprimé", "deleted"),
     }[item.kind];
-    say("file", `${provider} ${verb} ${path}.`, provider);
+    say("file", `${name} ${verb} ${path}.`, provider);
   }
 
   function step(item: ProductStep) {
@@ -168,7 +187,7 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     }
     if (item.type === "correction") {
       const cycle = t(`correction ${item.cycle} sur ${item.maxCycles} au maximum`, `fix ${item.cycle} of at most ${item.maxCycles}`);
-      startCall("Claude", t(`Claude corrige les problèmes relevés (${cycle}).`, `Claude is fixing the issues found (${cycle}).`),
+      startCall("Claude", t(`${who("Claude")} corrige les problèmes relevés (${cycle}).`, `${who("Claude")} is fixing the issues found (${cycle}).`),
         t(`Codex passe le relais à Claude pour corriger les problèmes relevés (${cycle}).`,
           `Codex hands over to Claude to fix the issues found (${cycle}).`));
     }
@@ -199,6 +218,54 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     say("error", (known[code] ?? t("Un problème empêche de continuer. L’exécution s’arrête.", "A problem prevents the run from continuing. It stops here.")) + kept, provider);
   }
 
+  /** Missions d'une équipe de projet. Chaque message vient d'une étape effectivement lancée ou terminée. */
+  function team(record: Extract<TeamEvent, { type: `team.${string}` }>) {
+    const label = ({ name, role }: AgentRef) => excerpt(name.toLowerCase() === role.toLowerCase() ? name : `${name} — ${role}`, 130);
+    const begin = (agent: AgentRef, text: string) => {
+      alreadySaid = new Set();
+      reads = 0;
+      changed = new Map();
+      say(speaker === undefined ? "info" : "handoff", text, agent.provider);
+      speaker = agent.provider;
+    };
+    switch (record.type) {
+      case "team.analysis":
+        begin(record.agent, t(`${label(record.agent)} : j’analyse l’ensemble de votre demande.`, `${label(record.agent)}: analysing your whole request.`));
+        return;
+      case "team.plan": {
+        const count = (...types: string[]) => record.items.filter(({ type }) => types.includes(type)).length;
+        const total = record.items.length;
+        const questions = count("question");
+        const limits = count("constraint", "prohibition", "condition");
+        const details = [
+          ...(questions ? [t(`${questions} question${questions > 1 ? "s" : ""}`, `${questions} question${questions > 1 ? "s" : ""}`)] : []),
+          ...(limits ? [t(`${limits} contrainte${limits > 1 ? "s" : ""} ou condition${limits > 1 ? "s" : ""}`, `${limits} constraint${limits > 1 ? "s" : ""} or condition${limits > 1 ? "s" : ""}`)] : []),
+        ].join(t(" et ", " and "));
+        say("success", t(`${label(record.agent)} : ${total} élément${total > 1 ? "s" : ""} relevé${total > 1 ? "s" : ""} dans votre demande`,
+          `${label(record.agent)}: ${total} item${total > 1 ? "s" : ""} found in your request`) + (details ? t(`, dont ${details}.`, `, including ${details}.`) : "."), record.agent.provider);
+        const names = [...new Set(record.missions.map(({ agent }) => agent.name))].map((name) => excerpt(name, 60)).join(", ");
+        if (record.missions.length) say("info", t(`${record.missions.length} mission${record.missions.length > 1 ? "s" : ""} prévue${record.missions.length > 1 ? "s" : ""}, avec ${names}.`,
+          `${record.missions.length} mission${record.missions.length > 1 ? "s" : ""} planned, with ${names}.`));
+        if (record.warnings.includes("unknown-agent")) say("warning", t(`Une mission visait un agent absent de l’équipe. ${excerpt(record.agent.name, 60)} la prend en charge.`, `A mission named an agent who is not in the team. ${excerpt(record.agent.name, 60)} takes it.`));
+        return;
+      }
+      case "team.mission": {
+        const { agent } = record;
+        if (record.status === "started") begin(agent, `${label(agent)}${t(" : ", ": ")}${excerpt(record.title)}`);
+        else if (record.status === "done") say("success", `${label(agent)}${t(" : ", ": ")}${excerpt(record.summary) || t("mission terminée.", "mission finished.")}`, agent.provider);
+        else say(record.status === "not-applicable" ? "info" : "warning", t(`Mission « ${excerpt(record.title, 100)} » non réalisée. ${excerpt(record.reason)}`, `Mission “${excerpt(record.title, 100)}” not carried out. ${excerpt(record.reason)}`), agent.provider);
+        return;
+      }
+      case "team.synthesis":
+        begin(record.agent, t(`${label(record.agent)} : je rédige la réponse finale.`, `${label(record.agent)}: writing the final answer.`));
+        return;
+      case "team.agent-failed":
+        say("warning", t(`${label(record.agent)} n’a pas pu répondre (${record.errorCode}).`, `${label(record.agent)} could not answer (${record.errorCode}).`) +
+          (record.next ? t(` ${label(record.next)} prend le relais.`, ` ${label(record.next)} takes over.`) : ""), record.agent.provider);
+        return;
+    }
+  }
+
   function observe(record: NarratedRecord) {
     switch (record.type) {
       case "context": {
@@ -212,16 +279,23 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
         return;
       }
       case "turn.started": {
-        const who = `${record.provider} (${excerpt(record.role, 60)})`;
-        const goal = record.isFinal ? t(" pour la synthèse finale", " for the final summary") : "";
-        const first = speaker === undefined;
-        startCall(record.provider,
-          first ? t(`${who} analyse votre demande.`, `${who} is analysing your request.`) : t(`${who} poursuit le travail.`, `${who} carries on.`),
-          t(`${speaker} passe le relais à ${who}${goal}.`, `${speaker} hands over to ${who}${goal}.`));
+        const agent = who(record.provider, record.role);
+        startCall(record.provider, speaker === undefined ? t(`${agent} analyse votre demande.`, `${agent} is analysing your request.`)
+          : record.isFinal ? t(`${agent} rédige la synthèse finale.`, `${agent} is writing the final summary.`)
+            : t(`${agent} poursuit le travail.`, `${agent} carries on.`));
         return;
       }
+      case "agent.call":
+        if (record.model) {
+          const name = record.agent?.name ?? record.provider;
+          say("info", t(`${name} est lancé avec le modèle ${record.model}.`, `${name} is started with the model ${record.model}.`), record.provider);
+        }
+        return;
       case "question":
-        say("info", t(`${record.provider} a besoin d’une précision pour continuer.`, `${record.provider} needs a detail from you to continue.`), record.provider);
+        {
+          const name = "agentName" in record ? record.agentName : record.provider;
+          say("info", t(`${name} a besoin d’une précision pour continuer.`, `${name} needs a detail from you to continue.`), record.provider);
+        }
         return;
       case "agent.retry": {
         const { provider, retry, maxRetries } = record;
@@ -256,7 +330,7 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
             Critic: t("relit la proposition et cherche ses points faibles", "is reviewing the proposal for weak points"),
             Reviser: t("améliore la proposition à partir de la critique", "is improving the proposal based on the review"),
           }[event.stage];
-          startCall(provider, `${provider} ${action}.`, t(`${speaker} passe le relais : ${provider} ${action}.`, `${speaker} hands over: ${provider} ${action}.`));
+          startCall(provider, `${who(provider)} ${action}.`, t(`${speaker} passe le relais : ${provider} ${action}.`, `${speaker} hands over: ${provider} ${action}.`));
         }
         if (event.type === "stage.retry_scheduled") {
           say("warning", t(`${event.provider} est momentanément limité. Nouvelle tentative dans ${duration(event.delayMs)}.`,
@@ -266,17 +340,25 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       }
       case "product.status":
         if (record.status === "Cadrage du produit") {
-          startCall("Codex", t("Codex analyse votre demande et définit les critères de réussite.", "Codex is analysing your request and setting the success criteria."), "");
+          startCall("Codex", t(`${who("Codex")} analyse votre demande et définit les critères de réussite.`, `${who("Codex")} is analysing your request and setting the success criteria.`));
         } else if (record.status === "Implémentation en cours") {
-          startCall("Claude", t("Claude réalise le produit.", "Claude is building the product."),
+          startCall("Claude", t(`${who("Claude")} réalise le produit.`, `${who("Claude")} is building the product.`),
             t("Codex passe le relais à Claude, qui réalise le produit.", "Codex hands over to Claude, who builds the product."));
         } else if (record.status === "Vérification du produit" && record.provider) {
-          startCall("Codex", t("Codex compare le résultat aux critères.", "Codex is comparing the result with the criteria."),
+          startCall("Codex", t(`${who("Codex")} compare le résultat aux critères.`, `${who("Codex")} is comparing the result with the criteria.`),
             t("Claude passe le relais à Codex, qui compare le résultat aux critères.", "Claude hands over to Codex, who compares the result with the criteria."));
         }
         return;
+      case "team.analysis":
+      case "team.plan":
+      case "team.items":
+      case "team.mission":
+      case "team.synthesis":
+      case "team.agent-failed": team(record); return;
       case "product.result": productResult(record.result); return;
-      case "result": if (!stoppedEarly) say("success", t("La réponse finale est prête.", "The final answer is ready.")); return;
+      case "result":
+        if (record.result && "status" in record.result && record.result.status === "partial") { say("warning", t("La réponse est prête, mais des points obligatoires ne sont pas satisfaits. Elle les signale.", "The answer is ready, but some required points are not met. It lists them.")); return; }
+        if (!stoppedEarly) say("success", t("La réponse finale est prête.", "The final answer is ready.")); return;
       case "error": failure(record.diagnostic); return;
     }
   }

@@ -7,11 +7,12 @@ import { throwIfCancelled } from "../cancellation.js";
 import { classifyError, OrcheflowError } from "../errors.js";
 import { readCodexStream, type ActivityObserver } from "./activity.js";
 import { connectionCause, type DebugObserver } from "./debug.js";
-import { cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
+import { checkedModel, cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
 
-const baseCommand = [
-  "exec",
-  "-m", "gpt-6.2-sol",
+/** Modèle des appels sans choix explicite, dont ceux de la CLI Orcheflow. */
+export const defaultCodexModel = "gpt-6.2-sol";
+
+const baseArgs = [
   "--web-search", "disabled",
   "--no-read-memories",
   "--no-subagents",
@@ -93,6 +94,7 @@ export async function callCodex(
   access: "read-only" | "workspace-write" = "read-only",
   onActivity?: ActivityObserver,
   onDebug?: DebugObserver,
+  model = defaultCodexModel,
 ): Promise<string> {
   throwIfCancelled(signal, "Codex");
   let source: string;
@@ -125,7 +127,7 @@ export async function callCodex(
   }
   // Writes are opt-in per turn. The selected project is the only cwd and no extra writable directory is added.
   const args = ["exec", "--sandbox", access,
-    ...baseCommand.slice(1), ...(onActivity ? ["--json"] : []), ...(target ? ["--skip-git-repo-check"] : []),
+    ...(model ? ["-m", checkedModel("Codex", model)] : []), ...baseArgs, ...(onActivity ? ["--json"] : []), ...(target ? ["--skip-git-repo-check"] : []),
     ...[...httpsTransport(config), ...overrides].flatMap((override) => ["-c", override]), "-"];
   const command = cliCommand(["codex", ...args]);
   if (command.length > 8000) {
