@@ -113,6 +113,12 @@ test("Claude : l’accès autonome n’active que les outils de fichiers dans le
   assert.doesNotMatch(args.join(" "), /Bash|WebFetch|WebSearch/);
 });
 
+const httpsTransport = [
+  "-c", "model_provider=orcheflow_https", "-c", "model_providers.orcheflow_https.name=OpenAI",
+  "-c", "model_providers.orcheflow_https.wire_api=responses", "-c", "model_providers.orcheflow_https.requires_openai_auth=true",
+  "-c", "model_providers.orcheflow_https.supports_websockets=false",
+];
+
 test("Codex reçoit uniquement les arguments autorisés et le prompt UTF-8 sur stdin", windowsOnly, async (t) => {
   const { launch } = makeFixture(t);
   const loadConfig = async () => `
@@ -126,6 +132,7 @@ enabled = true
       "exec", "--sandbox", "read-only", "-m", "gpt-6.2-sol", "--web-search", "disabled",
       "--no-read-memories", "--no-subagents", "--disable", "multi_agent_v2",
       "--disable", "shell_tool", "--disable", "apps", "--disable", "browser_use", "--ephemeral",
+      ...httpsTransport,
       "-c", "mcp_servers.fixture.enabled=false",
       "-c", "plugins.fixture@local-market.enabled=false", "-",
     ],
@@ -373,9 +380,9 @@ test("timeout : lit le délai dans l’environnement et refuse un délai invalid
   await assert.rejects(callClaude(prompt, unexpectedLaunch), /ORCHEFLOW_AGENT_TIMEOUT_MS/);
 });
 
-test("timeout : seule l’écriture Claude reçoit le délai long, borné, configurable et annulable", async (t) => {
+test("timeout : le délai par défaut est borné, et celui des écritures configurable à part et annulable", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const names = ["ORCHEFLOW_AGENT_TIMEOUT_MS", "ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS"] as const;
+  const names = ["ORCHEFLOW_AGENT_TIMEOUT_MS", "ORCHEFLOW_WRITE_TIMEOUT_MS"] as const;
   const saved = names.map((name) => process.env[name]);
   const configure = (general?: string, write?: string) => {
     for (const [index, value] of [general, write].entries()) {
@@ -401,12 +408,13 @@ test("timeout : seule l’écriture Claude reçoit le délai long, borné, confi
 
   configure();
   await expectTimeout(600_000, write);
-  await expectTimeout(120_000, (launch) => callClaude(prompt, launch));
-  await expectTimeout(120_000, codexWrite);
+  await expectTimeout(600_000, codexWrite);
+  await expectTimeout(600_000, (launch) => callClaude(prompt, launch));
+  await expectTimeout(600_000, (launch) => callCodex(prompt, launch, emptyCodexConfig));
   configure(undefined, "900");
   await expectTimeout(900, write);
-  await expectTimeout(120_000, (launch) => callClaude(prompt, launch));
-  await expectTimeout(120_000, codexWrite);
+  await expectTimeout(900, codexWrite);
+  await expectTimeout(600_000, (launch) => callClaude(prompt, launch));
   configure("70");
   await expectTimeout(70, write);
   configure("70", "900");
@@ -425,7 +433,7 @@ test("timeout : seule l’écriture Claude reçoit le délai long, borné, confi
   const unexpectedLaunch = replaceSpawn(() => assert.fail("le processus ne doit pas démarrer"));
   for (const invalid of ["", "0", "10min", "2147483648"]) {
     configure(undefined, invalid);
-    await assert.rejects(write(unexpectedLaunch), { code: "INVALID_CONFIGURATION", message: /ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS/ });
+    await assert.rejects(write(unexpectedLaunch), { code: "INVALID_CONFIGURATION", message: /ORCHEFLOW_WRITE_TIMEOUT_MS/ });
   }
 });
 
@@ -866,4 +874,75 @@ console.log(args.includes("--output-format") ? JSON.stringify({ result }) : resu
   assert.equal(writableCodex.cwd, cwd);
   assert.ok(writableCodex.args.includes("workspace-write"));
   assert.equal(writableCodex.args.includes("danger-full-access"), false);
+});
+
+test("Codex : le transport HTTPS respecte un fournisseur choisi par l’utilisateur", async (t) => {
+  const usesHttps = async (config: string) => {
+    let command = "";
+    const { child, launch, started } = fakeChild(t);
+    const result = callCodex(prompt, replaceSpawn((file, args, options) => { command = args.join(" "); return launch(file, args, options); }), async () => config, 5000);
+    await started;
+    child.stdout.write("ok");
+    child.emit("close", 0);
+    await result;
+    return command.includes("model_provider=orcheflow_https");
+  };
+  assert.equal(await usesHttps(""), true);
+  assert.equal(await usesHttps('model_provider = "openai"'), true);
+  assert.equal(await usesHttps('[profiles.local]\nmodel_provider = "ollama"'), true, "un profil inactif ne compte pas");
+  assert.equal(await usesHttps('model_provider = "ollama"'), false);
+  assert.equal(await usesHttps('openai_base_url = "http://127.0.0.1:1/v1"'), false);
+  assert.equal(await usesHttps('profile = "local"\n[profiles.local]\nmodel_provider = "ollama"'), false);
+});
+
+test("connexion perdue : un silence de 2 min après une coupure arrête Codex, sauf si l’appel reprend", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const cut = JSON.stringify({ type: "error", message: "Reconnecting... 2/5 (stream disconnected before completion)" }) + "\n";
+  const line = (item: object, type = "item.completed") => JSON.stringify({ type, item }) + "\n";
+  const start = async (...output: string[]) => {
+    const fake = fakeChild(t);
+    const settled = t.mock.fn();
+    const result = callCodex(prompt, fake.launch, async () => "", 600_000, undefined, undefined, "workspace-write", () => {});
+    result.then(settled, settled);
+    await fake.started;
+    for (const data of output) fake.child.stdout.write(data);
+    await new Promise(setImmediate);
+    return { ...fake, result, settled };
+  };
+  const waiting = JSON.stringify({ type: "error", message: "Reconnecting... waiting for network (Connection failed)" }) + "\n";
+  const stalled = await start(waiting);
+  const resumed = await start(cut, line({ type: "agent_message", text: "Fini" }));
+  const acted = await start(line({ type: "file_change" }, "item.started"), cut);
+  Object.assign(stalled.child, { pid: -1, exitCode: 0 });
+  t.mock.timers.tick(60_000);
+  stalled.child.stdout.write(waiting);
+  await new Promise(setImmediate);
+  t.mock.timers.tick(59_999);
+  assert.equal(stalled.child.stdin.destroyed, false);
+  t.mock.timers.tick(1);
+  stalled.child.emit("close", 0);
+  await assert.rejects(stalled.result, { code: "NETWORK_ERROR", launcherTermination: "confirmed" });
+  await new Promise(setImmediate);
+  assert.equal(resumed.settled.mock.callCount(), 0);
+  assert.equal(acted.settled.mock.callCount(), 0, "une écriture commencée n’est pas interrompue");
+  for (const { child } of [resumed, acted]) child.emit("close", 0);
+  assert.equal(await resumed.result, "Fini");
+  await assert.rejects(acted.result, { code: "INVALID_RESPONSE" });
+});
+
+test("connexion perdue : Codex qui abandonne ses reconnexions est distingué d’un échec du processus", async (t) => {
+  const reconnecting = { type: "error", message: "Reconnecting... 5/5 (cause inconnue)" };
+  for (const [message, code, before] of [
+    ["stream disconnected before completion: secret", "NETWORK_ERROR"], ["autre échec", "PROCESS_FAILED"],
+    ["autre échec", "NETWORK_ERROR", reconnecting], ["unexpected status 401", "PROCESS_FAILED", reconnecting],
+  ] as const) {
+    const { child, launch, started } = fakeChild(t);
+    const result = callCodex(prompt, launch, async () => "", 5000, undefined, undefined, "read-only", () => {});
+    await started;
+    if (before) child.stdout.write(JSON.stringify(before) + "\n");
+    child.stdout.write(JSON.stringify({ type: "turn.failed", error: { message } }) + "\n");
+    await new Promise(setImmediate);
+    child.emit("close", 1);
+    await assert.rejects(result, { code, exitCode: 1 });
+  }
 });

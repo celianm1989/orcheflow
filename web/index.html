@@ -118,13 +118,17 @@
       </section>
       <section class="agent-consoles" aria-label="Consoles des agents">
         <h2>Consoles des agents</h2>
+        <p id="console-run" class="muted"></p>
+        <button id="copy-debug" type="button" hidden>Copier le diagnostic</button>
         <details class="agent-console" open>
           <summary>Codex</summary>
           <ol id="console-Codex" class="console-output" role="log" aria-live="polite"></ol>
+          <details class="agent-debug"><summary>Debug</summary><ol id="debug-Codex" class="console-output"></ol></details>
         </details>
         <details class="agent-console" open>
           <summary>Claude</summary>
           <ol id="console-Claude" class="console-output" role="log" aria-live="polite"></ol>
+          <details class="agent-debug"><summary>Debug</summary><ol id="debug-Claude" class="console-output"></ol></details>
         </details>
       </section>
     </aside>

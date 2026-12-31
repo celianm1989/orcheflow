@@ -1,6 +1,7 @@
 import { realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { connectionRetryDelaysMs } from "../connection-retry.js";
 import { callClaude } from "../connectors/claude.js";
 import { callCodex } from "../connectors/codex.js";
 import { resolveTimeout } from "../connectors/run-cli.js";
@@ -11,8 +12,8 @@ import { createUiServer, readProjects, type UiProject } from "./server.js";
 const demo = process.argv.includes("--demo");
 const port = Number(process.env.ORCHEFLOW_UI_PORT ?? "4174");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Port Orcheflow invalide.");
-// Refuse un délai d'écriture invalide avant tout appel facturé.
-if (!demo) resolveTimeout("Claude", undefined, true);
+// Refuse un délai invalide avant tout appel facturé.
+if (!demo) for (const write of [false, true]) resolveTimeout("Codex", undefined, write);
 const projects = readProjects(process.env.ORCHEFLOW_PROJECTS, process.cwd());
 const npmRoot = process.env.APPDATA ? join(process.env.APPDATA, "npm", "node_modules") : "";
 
@@ -27,7 +28,7 @@ const installation = demo ? undefined : {
   codex: installedFile("@openai", "codex", "bin", "codex.js"),
   claude: installedFile("@anthropic-ai", "claude-code", "bin", "claude.exe"),
 };
-const server = createUiServer(projects, (project: UiProject, onUnconfirmedCodexWrite, onUnconfirmedClaudeWrite) => {
+const server = createUiServer(projects, (project: UiProject, onUnconfirmedCodexWrite, onUnconfirmedClaudeWrite, onActivity, onDebug) => {
   if (!installation) {
     const respond = (provider: string) => async (prompt: string, signal?: AbortSignal) => {
       await sleep(420, undefined, { signal });
@@ -58,7 +59,7 @@ const server = createUiServer(projects, (project: UiProject, onUnconfirmedCodexW
       try {
         return await callCodex(prompt, undefined, undefined, undefined, signal, {
           file: process.execPath, prefix: [installation.codex], cwd: project.root,
-        }, access);
+        }, access, (activity) => onActivity("Codex", activity), (event) => onDebug("Codex", event));
       } catch (error) {
         if (access === "workspace-write" && error instanceof OrcheflowError && error.launcherTermination === "unconfirmed") {
           onUnconfirmedCodexWrite();
@@ -70,7 +71,7 @@ const server = createUiServer(projects, (project: UiProject, onUnconfirmedCodexW
       try {
         return await callClaude(prompt, undefined, undefined, signal, {
           file: installation.claude, cwd: project.root,
-        }, access);
+        }, access, (activity) => onActivity("Claude", activity), (event) => onDebug("Claude", event));
       } catch (error) {
         if (access === "workspace-write" && error instanceof OrcheflowError && error.launcherTermination === "unconfirmed") {
           onUnconfirmedClaudeWrite();
@@ -79,7 +80,7 @@ const server = createUiServer(projects, (project: UiProject, onUnconfirmedCodexW
       }
     },
   };
-}, demo, process.platform === "win32" ? pickWindowsFolder : undefined);
+}, demo, process.platform === "win32" ? pickWindowsFolder : undefined, connectionRetryDelaysMs);
 
 server.once("error", (error: NodeJS.ErrnoException) => {
   console.error(error.code === "EADDRINUSE"

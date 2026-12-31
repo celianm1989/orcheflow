@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { runAutonomousDialogue } from "./dialogue.js";
+import { doneMarker, runAutonomousDialogue, runDialogue, type DialogueEvent } from "./dialogue.js";
 
 const context = { task: "Prépare une mini fonctionnalité", project: "Démo" };
 const roles = { Codex: "Product Owner", Claude: "Ingénieur développeur" };
@@ -112,4 +112,59 @@ test("dialogue autonome : accepte les formats de clarification à choix multiple
     }, roles, { maxCalls: 2, async askUser(value) { received = value.kind; return { values: value.kind === "free" ? ["Texte libre"] : ["A", "B"] }; } }, () => {});
     assert.equal(received, question.kind);
   }
+});
+
+test("dialogue autonome : reconnaît une fin de travail entourée d’un bloc de code", async () => {
+  let calls = 0;
+  const done = JSON.stringify({ type: "complete", summary: "Prêt", criteria: [{ criterion: "Page créée", status: "met", evidence: "page.tsx" }] });
+  const result = await runAutonomousDialogue(context, {
+    async Codex() { calls++; return `\`\`\`json\n${done}\n\`\`\``; },
+    async Claude() { return assert.fail("le travail est terminé"); },
+  }, roles, { maxCalls: 6, async askUser() { return { values: [] }; } }, () => {});
+  assert.equal(calls, 1);
+  assert.equal(result.stopReason, "complete");
+});
+
+test("dialogue : s’arrête quand les deux agents confirment la fin, sans utiliser les tours restants", async () => {
+  const calls: string[] = [];
+  const events: DialogueEvent[] = [];
+  const result = await runDialogue(context, {
+    async Codex() { calls.push("Codex"); return `Page créée.\n${doneMarker}`; },
+    async Claude(prompt) {
+      calls.push("Claude");
+      assert.match(prompt, /Ton interlocuteur estime la demande entièrement traitée/);
+      return `Confirmé, rien à ajouter.\n${doneMarker}`;
+    },
+  }, roles, 3, (event) => events.push(event));
+  assert.deepEqual(calls, ["Codex", "Claude"]);
+  assert.equal(result.final, "Confirmé, rien à ajouter.");
+  assert.equal(result.finishedEarly, true);
+  assert.deepEqual(events.at(-1), { type: "dialogue.finished-early", round: 1, skippedCalls: 4 });
+  assert.doesNotMatch(JSON.stringify(events), /ORCHEFLOW_TERMINE/);
+});
+
+test("dialogue : un seul avis, un désaccord ou une simple mention du marqueur ne coupe pas le travail", async () => {
+  const answers = {
+    Codex: [`Fini.\n${doneMarker}`, "Corrigé, à relire.", `Fini.\n${doneMarker}`],
+    Claude: ["Il manque un test.", `Je cite ${doneMarker} dans une phrase.`, "Synthèse"],
+  };
+  const calls = { Codex: 0, Claude: 0 };
+  const result = await runDialogue(context, {
+    async Codex() { return answers.Codex[calls.Codex++]; },
+    async Claude() { return answers.Claude[calls.Claude++]; },
+  }, roles, 3, () => {});
+  assert.deepEqual(calls, { Codex: 3, Claude: 3 });
+  assert.equal(result.finishedEarly, false);
+  assert.equal(result.final, "Synthèse");
+});
+
+test("dialogue : après l’écriture de Codex, les tours suivants reçoivent le contexte relu", async () => {
+  const stale = { files: [], filesTruncated: false, documents: [] };
+  let refreshes = 0;
+  const seen: boolean[] = [];
+  const observe = async (prompt: string) => { seen.push(prompt.includes("app/page.tsx")); return "Suite"; };
+  await runDialogue({ ...context, projectContext: stale }, { Codex: observe, Claude: observe }, roles, 2, () => {}, undefined, true,
+    async () => { refreshes++; return { ...stale, files: ["app/page.tsx"] }; });
+  assert.deepEqual(seen, [false, true, true, true]);
+  assert.equal(refreshes, 1, "seul l’appel autorisé à écrire déclenche une relecture");
 });

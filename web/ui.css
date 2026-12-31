@@ -90,6 +90,17 @@ h2 { font-size: 16px; margin: 0; letter-spacing: -.015em; }
 .message.agent .message-label { overflow-wrap: anywhere; }
 .message.agent.pending { color: var(--muted); }
 .message pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 10px; border-radius: 7px; background: #111815; color: #d9e7da; font: 12px/1.45 Consolas, monospace; }
+.message.final { padding: 14px 16px; border: 1px solid #566e58; border-radius: 10px; background: #1b2620; }
+.progress { min-width: 0; color: var(--muted); font-size: 13px; }
+.progress > summary { font-size: 12px; font-weight: 650; }
+.progress ol { margin: 8px 0 0; padding: 0 0 0 14px; list-style: none; border-left: 1px solid var(--line); display: grid; gap: 5px; }
+.progress li { overflow-wrap: anywhere; }
+.progress li[data-kind="handoff"] { color: #d9e7da; font-weight: 600; margin-top: 5px; }
+.progress li[data-kind="success"] { color: var(--accent); }
+.progress li[data-kind="warning"] { color: #f4d8b8; }
+.progress li[data-kind="error"] { color: #f3ad91; font-weight: 600; }
+.progress[data-live] li:last-child { color: #eef4ed; }
+.notice.failure { padding: 10px 13px; border: 1px solid #7d5445; border-left: 3px solid #f3ad91; border-radius: 9px; color: #f3ad91; }
 .role details { font-size: 11px; color: var(--muted); margin-top: 7px; }
 summary { cursor: pointer; }
 .role textarea { margin-top: 5px; resize: vertical; padding: 6px; border: 1px solid var(--line); border-radius: 5px; background: #151d1a; color: inherit; width: 100%; }
@@ -106,6 +117,9 @@ summary { cursor: pointer; }
 .console-output { max-height: 150px; overflow: auto; margin: 0; padding: 3px 9px 8px 27px; color: #d9e7da; font: 11px/1.45 Consolas, monospace; }
 .console-output li { padding: 2px 0; overflow-wrap: anywhere; }
 .console-output li[data-kind="error"] { color: #f3ad91; }
+#console-run { margin: 0 0 6px; font-size: 12px; }
+.agent-debug { border-top: 1px solid var(--line); }
+.agent-debug .console-output { max-height: 260px; color: var(--muted); }
 .console-output:empty::after { content: "Aucun événement pour cette discussion."; color: var(--muted); }
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 @media (max-width: 960px) { .workspace { grid-template-columns: 185px minmax(0, 1fr) 230px; } .sidebar, .settings { padding: 19px 13px; } }
@@ -135,10 +149,14 @@ summary { cursor: pointer; }
 .workspace-header span { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .workspace-header button, .explorer-actions button, .breadcrumbs button, .thread-action { color: #e4eee6; background: #202b28; border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; font-size: 11px; }
 .conversation-search { width: 100%; margin: 0 0 12px; color: inherit; background: #151d1a; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
-.threads { max-height: 34dvh; overflow-y: auto; }
-.thread-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 2px; }
-.thread-row .thread { min-width: 0; }
-.thread-action { padding: 4px; color: var(--muted); }
+.threads { max-height: 34dvh; overflow-y: auto; scrollbar-width: thin; }
+.thread-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.thread-row .thread { min-width: 0; padding: 6px 8px; font-size: 13px; line-height: 1.4; white-space: normal; }
+.thread-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.thread-actions { display: grid; }
+.thread-action { display: grid; place-items: center; width: 24px; height: 24px; padding: 0; color: var(--muted); background: none; border-color: transparent; font-size: 13px; line-height: 1; }
+.thread-action:hover:not(:disabled) { color: #eef4ed; background: #28372f; }
+.thread-actions .thread-action:focus-visible { outline-offset: -2px; }
 .file-explorer { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .file-explorer > summary { color: var(--muted); font-size: 12px; font-weight: 650; }
 .breadcrumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 9px 0; font-size: 11px; }

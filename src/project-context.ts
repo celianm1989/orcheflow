@@ -30,13 +30,13 @@ function isExcluded(entry: Dirent): boolean {
     (entry.isDirectory() && ignoredDirectories.has(entry.name.toLowerCase()));
 }
 
-async function listFiles(root: string, signal?: AbortSignal) {
+export async function listFiles(root: string, signal?: AbortSignal, max = { files: maxFiles, directories: maxDirectories }) {
   const files: string[] = [];
   const queue = [""];
   let visited = 0;
   while (queue.length > 0) {
     throwIfCancelled(signal);
-    if (visited++ >= maxDirectories) return { files, filesTruncated: true };
+    if (visited++ >= max.directories) return { files, filesTruncated: true };
     const directory = queue.shift()!;
     let entries: Dirent[];
     try {
@@ -51,7 +51,7 @@ async function listFiles(root: string, signal?: AbortSignal) {
       // Symbolic links and junctions are neither, so the walk stays inside the project.
       if (entry.isDirectory()) queue.push(path);
       else if (entry.isFile()) {
-        if (files.length >= maxFiles) return { files, filesTruncated: true };
+        if (files.length >= max.files) return { files, filesTruncated: true };
         files.push(path);
       }
     }

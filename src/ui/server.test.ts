@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import type { AddressInfo } from "node:net";
@@ -548,6 +548,9 @@ test("UI : le mode Produit autonome transmet l’écriture à Claude et expose s
   assert.equal(result.result.status, "succeeded");
   assert.equal(result.result.totalCalls, 3);
   assert.equal(result.result.correctionCycles, 0);
+  assert.equal(JSON.parse(readFileSync(join(root, result.result.relayPath), "utf8")).status, "succeeded");
+  const snapshot = await (await fetch(`${origin}/api/files/snapshot?projectId=${project.id}`)).json() as { files: unknown[] };
+  assert.deepEqual(snapshot.files, []);
 });
 
 test("UI : l’explorateur reste dans le dossier autorisé et l’orchestrateur démarre dans le sous-dossier choisi", async (t) => {
@@ -596,4 +599,45 @@ test("UI : l’explorateur reste dans le dossier autorisé et l’orchestrateur 
   });
   await run.text();
   assert.equal(observedRoot, realpathSync(nested));
+});
+
+test("UI : relance un appel perdu, mais jamais une écriture déjà commencée", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orcheflow-retry-"));
+  let calls = 0;
+  let acts = false;
+  const lost = () => new OrcheflowError("AGENT_TIMEOUT", { provider: "Codex", timeoutMs: 600_000, launcherTermination: "confirmed" });
+  const server = createUiServer([{ id: "1", name: "Relance", root }], (_project, _codex, _claude, onActivity) => ({
+    async Codex() {
+      calls++;
+      if (acts) onActivity("Codex", { kind: "acting" });
+      if (calls === 1) throw lost();
+      return "Cadrage";
+    },
+    async Claude() { return "Synthèse"; },
+  }), false, undefined, [0, 0, 0]);
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { if (server.listening) { server.closeAllConnections(); server.close(); } rmSync(root, { recursive: true, force: true }); });
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const run = async (allowCodexWrite: boolean) => {
+    calls = 0;
+    const response = await fetch(`${origin}/api/run`, {
+      method: "POST", headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({
+        projectId: "1", message: "Tâche simulée", history: [], mode: "dialogue", allowCodexWrite,
+        roles: { Codex: "Product Owner", Claude: "Ingénieur développeur" }, rounds: 1,
+      }),
+    });
+    return (await response.text()).trim().split("\n").map((line) => JSON.parse(line));
+  };
+  const recovered = await run(true);
+  assert.equal(calls, 2, "une écriture qui n’a rien commencé peut être relancée");
+  assert.partialDeepStrictEqual(recovered.find(({ type }) => type === "agent.retry"), { provider: "Codex", retry: 1, maxRetries: 3 });
+  assert.match(recovered.find(({ type, kind }) => type === "progress" && kind === "warning").text, /Relance 1 sur 3/);
+  assert.equal(recovered.find(({ type }) => type === "result").result.final, "Synthèse");
+  acts = true;
+  const stopped = await run(true);
+  assert.equal(calls, 1);
+  assert.equal(stopped.some(({ type }) => type === "agent.retry"), false);
+  assert.equal(stopped.at(-1).diagnostic.code, "AGENT_TIMEOUT");
 });

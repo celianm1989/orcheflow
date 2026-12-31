@@ -10,7 +10,7 @@ Dernière mise à jour le 31 décembre 2026. Version 0.1.0.
 
 - **1 à 3** · Environnement, échanges entre modèles et connecteurs TypeScript.
 - **4** · Orchestration séquentielle Generator–Critic–Reviser validée fonctionnellement. Le premier workflow réel a réussi le 29 décembre 2026 sur un exercice de tests unitaires et d'intégration. L'essai a confirmé la transmission du contexte et des accents. Les réserves de sécurité sont documentées.
-- **5.1** · Timeout par agent, 120 s par défaut. Les tests de référence avaient réussi.
+- **5.1** · Timeout par agent, 120 s par défaut à l’origine (valeurs actuelles en fin de document). Les tests de référence avaient réussi.
 - **5.2 et 5.3** · Annulation et classification implémentées. La suite actuelle confirme les tests simulés de ces étapes, y compris les six tests qui créent des sous-processus. Les comportements Windows en conditions réelles restent détaillés ci-dessous.
 - **5.4** · Politique de relance implémentée, vérifiée et validée pour le passage à 5.5.
 - **5.5** · Cycle de vie des processus implémenté et validé pour le passage à 5.6. L'arrêt de l'arbre simulé et la réception d'un Ctrl+C natif par Node ont été observés sous Windows.
@@ -114,3 +114,52 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - Les appels restent annulables et aucun timeout n’est relancé. Un timeout pendant l’écriture laisse en place les fichiers déjà modifiés.
 - Vérifications, consoles des agents comprises : 112 tests simulés réussis, 0 échec; typecheck réussi. L’attente d’un test du mode Produit a été alignée sur le statut de revue Codex ajouté avec les consoles. Aucun appel LLM réel.
 - Reste à valider : une implémentation réelle avec ce délai, après redémarrage du serveur UI. La cause du timeout initial côté Claude reste inconnue.
+
+## Suivi de l’avancement en temps réel — 31 décembre 2026
+
+- Le fil de conversation affiche des messages d’avancement pendant l’exécution, dans tous les modes. Le déroulé se replie quand le résultat arrive, reste ouvert après un échec et est conservé dans l’historique local.
+- `src/connectors/activity.ts` lit les flux structurés des CLI, `src/progress.ts` traduit les événements en phrases (français ou anglais), `src/ui/server.ts` les diffuse dans le flux NDJSON existant. Aucun appel de modèle supplémentaire.
+- Depuis l’IHM, Claude utilise `stream-json --verbose` et Codex `--json`. La CLI Orcheflow garde ses formats précédents. Permissions, délais, annulation et relances sont inchangés.
+- Corrigé au passage : le panneau **Exécution** n’indique plus « Exécution interrompue » après un mode Produit réussi, et une question en attente n’est plus affichée deux fois dans sa carte.
+- Vérifications : 122 tests simulés réussis, 0 échec; typecheck réussi. Essai dans le navigateur avec des CLI simulées : mode Produit avec correction, question interactive, échec, arrêt, dialogue, rechargement de la page.
+- Reste à valider : le format réel des flux avec Claude Code 2.1.358 et codex-cli 0.180.0. Les options sont acceptées par les deux CLI installées et le format suit leur documentation, mais aucun appel LLM réel n’a été lancé.
+
+## Relais entre agents — 31 décembre 2026
+
+- Le mode Produit autonome enregistre un relais JSON par exécution dans `.orcheflow/runs/<id>.json` du dossier de travail, exclu de Git. `src/run-relay.ts` l’écrit; Orcheflow reste seul à transmettre les informations aux agents.
+- Codex relit désormais en priorité les fichiers réellement modifiés, y compris ceux créés par Claude. Les corrections ne transmettent à Claude que les points bloquants.
+- Le relais ne contient ni demande, ni prompt, ni sortie brute. Aucun appel de modèle supplémentaire; permissions, délais et annulation inchangés.
+- Vérifications : 128 tests simulés réussis, 0 échec; typecheck réussi. Aucun appel LLM réel.
+- Limites : pas de reprise automatique d’une exécution interrompue, pas de nettoyage automatique des anciens relais.
+
+## Délais des agents relevés — 31 décembre 2026
+
+- Un appel Codex « Product Owner » a dépassé 120 s à 15:11. Aucune régression trouvée dans la lecture des flux : la vraie CLI 0.180.0, face à un faux fournisseur local et sans identifiants, se termine normalement avec ou sans `--json`, et la réponse est lue. La raison de la lenteur (modèle ou réseau) n’est pas établie.
+- Valeurs portées à 300 000 ms par appel et 600 000 ms avec écriture, puis à 600 000 ms pour tous (section suivante). `ORCHEFLOW_WRITE_TIMEOUT_MS` remplace `ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS`.
+- Les reconnexions annoncées par Codex apparaissent dans l’avancement, sans leur détail, pour distinguer un incident de service d’un traitement long.
+- Toujours aucune relance après un timeout.
+
+## Consoles de debug et reconnexion Codex — 31 décembre 2026
+
+- Mesure avec la vraie CLI Codex 0.180.0 face à un faux service local muet : elle attend 300 s sans donnée, puis annonce une reconnexion. Un délai Orcheflow de 120 s ou 300 s la coupait avant toute reprise. Délai par défaut actuel : 600 000 ms pour tous les appels.
+- Les consoles indiquent l’exécution affichée et contiennent un **Debug** par agent (`src/connectors/debug.ts`), avec copie du diagnostic. Aucun prompt, réponse ni message brut n’est transmis.
+- Vérifications : 132 tests simulés réussis, 0 échec; typecheck réussi; essai dans le navigateur avec des CLI simulées. Aucun appel LLM réel.
+- Reste à établir : pourquoi le service de Codex interrompt ou suspend ses réponses. Le Debug d’une prochaine exécution donnera la catégorie.
+
+## Arrêt du dialogue quand le travail est terminé — 31 décembre 2026
+
+- Le dialogue manuel utilisait toujours tous ses allers-retours, même après la fin du travail. Il s’arrête maintenant quand les deux agents le confirment à la suite, par une dernière ligne réservée retirée de l’affichage (`src/dialogue.ts`).
+- Le contexte du projet est relu après l’appel de Codex autorisé à écrire : auparavant, les tours suivants recevaient la liste de fichiers d’avant l’écriture.
+- Le dialogue autonome accepte une réponse JSON entourée d’un bloc de code. Le mode Produit et le workflow avaient déjà une fin définie.
+- Le Debug distingue un service surchargé et affiche le code HTTP annoncé par Codex.
+- Vérifications : 136 tests simulés réussis, 0 échec; typecheck réussi; essai dans le navigateur avec des agents simulés. Aucun appel LLM réel : le respect de la ligne de fin par les vrais agents reste à constater.
+- Reste à établir : la cause de l’erreur du service Codex. Elle survient pendant un tour supplémentaire dans la trace de 15:46, sans preuve que ce tour la provoque.
+- Limite observée sur un PC saturé : l’arrêt de l’arborescence Windows peut dépasser son délai de 2 s et laisser des processus enfants actifs. Deux tests de cycle de vie échouent alors par intermittence.
+
+## Blocage de Codex et relances progressives — 31 décembre 2026
+
+- Cause très probable du blocage : le transport WebSocket de Codex. Reproduit avec la vraie CLI 0.180.0 face à un faux service local : la première coupure est masquée, « Reconnecting... 2/5 » s’affiche, puis la CLI reste muette, comme dans la trace de 15:46. Signalements publics semblables : openai/codex#43045 et #27625.
+- Codex passe désormais par HTTPS (`src/connectors/codex.ts`). Avec la vraie CLI, la destination reste chatgpt.com. Reste à confirmer lors d’une exécution réelle.
+- À la demande de Celia, trois relances après 30 s, 1 min et 1 min 30 remplacent la règle « aucune relance après un timeout », uniquement si aucun outil d’écriture n’a démarré et si l’arrêt précédent est confirmé.
+- Une coupure suivie de 2 min de silence arrête l’appel sans attendre 10 min.
+- Vérifications : 144 tests simulés réussis, 0 échec; typecheck réussi. Aucun appel LLM réel.

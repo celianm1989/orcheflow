@@ -1,4 +1,4 @@
-import { loadConversations, saveConversations, titleFromMessage } from "/conversation-store.js";
+import { loadConversations, plainTitle, saveConversations, titleFromMessage } from "/conversation-store.js";
 
 const byId = (id) => document.getElementById(id);
 const stageConfig = [
@@ -155,26 +155,32 @@ function historyList() {
   const ordered = [...conversations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   for (const thread of ordered.filter((item) => !query || `${item.title} ${item.project?.name ?? ""} ${item.turns.map((turn) => turn.message).join(" ")}`.toLocaleLowerCase("fr").includes(query))) {
     const row = node("div", undefined, "thread-row");
-    const button = node("button", thread.title || "Nouvelle conversation", "thread");
+    const label = plainTitle(thread.title) || "Nouvelle conversation";
+    const button = node("button", undefined, "thread");
+    button.append(node("span", label, "thread-title"));
     button.type = "button";
-    button.title = `${thread.title} · ${thread.project?.name ?? "Projet"}`;
+    button.title = `${label} · ${thread.project?.name ?? "Projet"}`;
     if (thread === activeThread) button.setAttribute("aria-current", "true");
     button.onclick = () => activateConversation(thread);
-    const rename = node("button", "Renommer", "thread-action"); rename.type = "button"; rename.title = "Renommer la conversation";
+    const rename = node("button", "✎", "thread-action"); rename.type = "button"; rename.title = "Renommer";
+    rename.setAttribute("aria-label", `Renommer la conversation « ${label} »`);
     rename.onclick = () => {
-      const title = window.prompt("Nom de la conversation", thread.title);
+      const title = window.prompt("Nom de la conversation", label);
       if (title?.trim()) { thread.title = title.trim().slice(0, 100); touchConversation(thread); render(); }
     };
-    const remove = node("button", "Supprimer", "thread-action"); remove.type = "button"; remove.title = "Supprimer la conversation";
+    const remove = node("button", "✕", "thread-action"); remove.type = "button"; remove.title = "Supprimer";
+    remove.setAttribute("aria-label", `Supprimer la conversation « ${label} »`);
     remove.onclick = () => {
-      if (!window.confirm(`Supprimer la conversation « ${thread.title} » ? Les fichiers du projet ne seront pas supprimés.`)) return;
+      if (!window.confirm(`Supprimer la conversation « ${label} » ? Les fichiers du projet ne seront pas supprimés.`)) return;
       conversations = conversations.filter((item) => item !== thread);
       if (thread === activeThread) activeThread = undefined;
       if (!activeThread && conversations.length) activateConversation([...conversations].sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0]);
       else if (!activeThread) startConversation(selectedProject());
       saveConversationsNow(); render();
     };
-    row.append(button, rename, remove);
+    const actions = node("div", undefined, "thread-actions");
+    actions.append(rename, remove);
+    row.append(button, actions);
     list.append(row);
   }
 }
@@ -185,8 +191,61 @@ function touchConversation(thread = activeThread) {
   saveConversationsNow();
 }
 
+const modeLabels = { workflow: "Proposition, critique et révision", dialogue: "Dialogue", "autonomous-dialogue": "Dialogue autonome", autonomous: "Produit autonome" };
+const connectionCauses = {
+  "idle-timeout": "aucune donnée reçue du service", "connect-failed": "connexion au service impossible",
+  "stream-closed": "réponse coupée par le service ou le réseau", "rate-limited": "trop de requêtes", quota: "crédits ou quota épuisés",
+  authentication: "authentification refusée", overloaded: "service surchargé", "service-error": "erreur du service", unknown: "cause non reconnue",
+};
+const stopReasons = { timeout: "délai dépassé", "connection-lost": "connexion perdue", cancelled: "annulation", "process-error": "erreur du processus" };
+const seconds = (ms) => `${Math.round(ms / 1000)} s`;
+
+/** Traduit une étape technique. Le serveur n'envoie que des mesures et des libellés connus. */
+function debugText(event) {
+  switch (event.step) {
+    case "process-started": return `Processus ${event.pid ?? "sans identifiant"} démarré · ${event.write ? "écriture" : "lecture seule"} · délai ${seconds(event.timeoutMs)} · prompt ${event.promptBytes} octets`;
+    case "first-output": return "Première sortie de la CLI";
+    case "cli-event": return `Événement ${event.name}`;
+    case "connection": return `Connexion${event.attempt ? `, nouvelle tentative ${event.attempt}` : ""} : ${connectionCauses[event.cause] ?? connectionCauses.unknown}${event.status ? ` (HTTP ${event.status})` : ""}`;
+    case "silence": return `Aucune sortie depuis ${seconds(event.silentMs)}`;
+    case "stop-requested": return `Arrêt demandé : ${stopReasons[event.reason]} · dernière sortie il y a ${seconds(event.silentMs)}`;
+    case "process-closed": return `Processus fermé · code ${event.exitCode ?? "aucun"} · sortie ${event.stdoutBytes} octets · erreurs ${event.stderrBytes} octets`;
+    default: return "Étape inconnue";
+  }
+}
+
+function runLabel(turn) {
+  return `Exécution du ${new Date(turn.startedAt).toLocaleString()} · ${modeLabels[turn.mode] ?? turn.mode} · ${turn.state === "running" ? "en cours" : "terminée"}`;
+}
+
+function logDebug({ provider, at, event }, turn) {
+  if (!["Codex", "Claude"].includes(provider)) return;
+  turn.debugEntries ??= [];
+  const failed = event.step === "connection" || event.step === "stop-requested";
+  turn.debugEntries.push({ provider, time: new Date(at).toLocaleTimeString(), text: debugText(event), kind: failed ? "error" : "info" });
+  if (turn.debugEntries.length > 200) turn.debugEntries.splice(0, turn.debugEntries.length - 200);
+  if (turn === activeThread?.turns.at(-1)) renderAgentConsoles(turn);
+}
+
+function diagnosticText(turn) {
+  const lines = (entries, provider) => (entries ?? []).filter((entry) => entry.provider === provider).map((entry) => `${entry.time} · ${entry.text}`);
+  return [runLabel(turn), ...["Codex", "Claude"].flatMap((provider) => [
+    "", provider, ...lines(turn.consoleEntries, provider), `${provider} · debug`, ...lines(turn.debugEntries, provider),
+  ])].join("\n");
+}
+
 function renderAgentConsoles(turn = activeThread?.turns.at(-1)) {
+  byId("console-run").textContent = turn?.startedAt ? runLabel(turn) : "Aucune exécution dans cette conversation.";
+  byId("copy-debug").hidden = !turn?.startedAt;
   for (const provider of ["Codex", "Claude"]) {
+    const debug = byId(`debug-${provider}`);
+    const follow = debug.scrollHeight - debug.scrollTop - debug.clientHeight < 40;
+    debug.replaceChildren(...(turn?.debugEntries ?? []).filter((entry) => entry.provider === provider).map((entry) => {
+      const line = node("li", `${entry.time} · ${entry.text}`);
+      line.dataset.kind = entry.kind;
+      return line;
+    }));
+    if (follow) debug.scrollTop = debug.scrollHeight;
     const target = byId(`console-${provider}`);
     const entries = (turn?.consoleEntries ?? []).filter((entry) => entry.provider === provider).slice(-80);
     target.replaceChildren(...entries.map((entry) => {
@@ -206,8 +265,57 @@ function logAgent(provider, text, kind = "info", turn = activeThread?.turns.at(-
   touchConversation(turn === activeThread?.turns.at(-1) ? activeThread : undefined);
 }
 
+const progressLimit = 300;
+let progressClock;
+
+function progressTitle(turn) {
+  const elapsed = Math.max(0, Math.round(((turn.completedAt ? Date.parse(turn.completedAt) : Date.now()) - Date.parse(turn.startedAt)) / 1000));
+  const time = elapsed < 60 ? `${elapsed} s` : `${Math.floor(elapsed / 60)} min ${elapsed % 60} s`;
+  if (turn.state === "running") return `En cours · ${time}`;
+  return `Déroulé de l’exécution · ${turn.progress.length} étape${turn.progress.length > 1 ? "s" : ""} · ${time}`;
+}
+
+function progressLine({ kind, text }) {
+  const line = node("li", text);
+  line.dataset.kind = kind;
+  return line;
+}
+
+/** Suivi de l'exécution : ouvert pendant le travail ou après un échec, replié une fois le résultat affiché. */
+function progressBlock(turn) {
+  const block = node("details", undefined, "progress");
+  block.open = turn.state === "running" || (turn.progressOpen ?? !turn.result);
+  if (turn.state === "running") block.dataset.live = "true";
+  const summary = node("summary", progressTitle(turn));
+  summary.onclick = () => { turn.progressOpen = !block.open; };
+  const list = node("ol");
+  list.append(...turn.progress.map(progressLine));
+  block.append(summary, list);
+  return block;
+}
+
+function nearBottom() {
+  const scroll = byId("chat-scroll");
+  return scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120;
+}
+
+function scrollToBottom() { byId("chat-scroll").scrollTop = byId("chat-scroll").scrollHeight; }
+
+function addProgress(turn, { kind, text, provider }) {
+  turn.progress ??= [];
+  if (turn.progress.length >= progressLimit) return;
+  turn.progress.push({ kind, text, provider });
+  const list = byId("messages").querySelector(".progress[data-live] ol");
+  if (!list) { render(); return; }
+  // Un ajout ciblé préserve la lecture en cours et une réponse en cours de saisie.
+  const follow = nearBottom();
+  list.append(progressLine({ kind, text }));
+  if (follow) scrollToBottom();
+}
+
 function render() {
   const messages = byId("messages");
+  const follow = nearBottom();
   messages.replaceChildren();
   const turns = activeThread?.turns ?? [];
   byId("welcome").hidden = turns.length > 0;
@@ -216,13 +324,16 @@ function render() {
     user.append(node("span", "Vous", "message-label"), node("p", turn.message));
     if (turn.mode === "dialogue" || turn.mode === "autonomous-dialogue") {
       messages.append(user);
+      // Une fois l'exécution finie, le déroulé replié laisse la place aux réponses.
+      if (turn.progress?.length && turn.state !== "running") messages.append(progressBlock(turn));
       for (const exchange of turn.exchanges) {
         const bubble = node("article", undefined, `message agent ${exchange.provider === "Claude" ? "claude" : "codex"}`);
         const phase = exchange.isFinal ? "Synthèse" : `Tour ${exchange.round}`;
         bubble.append(node("span", `${exchange.provider} · ${exchange.role} · ${phase}`, "message-label"), node("p", exchange.text));
         messages.append(bubble);
       }
-      if (!turn.result && !turn.error) {
+      if (turn.progress?.length && turn.state === "running") messages.append(progressBlock(turn));
+      else if (!turn.result && !turn.error) {
         const pending = turn.pending;
         const bubble = node("article", undefined, `message agent pending ${pending?.provider === "Claude" ? "claude" : "codex"}`);
         bubble.append(node("span", pending ? `${pending.provider} · ${pending.role}` : "Dialogue", "message-label"),
@@ -231,24 +342,29 @@ function render() {
       }
       for (const clarification of turn.clarifications ?? []) {
         const card = node("section", undefined, "clarification-history");
-        card.append(node("strong", `Question de ${clarification.provider} · ${clarification.role}`), node("p", clarification.text));
-        if (clarification.answerText) card.append(node("p", clarification.answerText, "muted"));
-        else if (turn.question?.id === clarification.id && !turn.questionAnswered && !turn.error) card.append(questionForm(turn));
+        // Le formulaire rappelle déjà l'agent et la question.
+        if (!clarification.answerText && turn.question?.id === clarification.id && !turn.questionAnswered && !turn.error) card.append(questionForm(turn));
+        else {
+          card.append(node("strong", `Question de ${clarification.provider} · ${clarification.role}`), node("p", clarification.text));
+          if (clarification.answerText) card.append(node("p", clarification.answerText, "muted"));
+        }
         messages.append(card);
       }
       if (turn.result) {
-        const answer = node("article", undefined, "message assistant");
+        const answer = node("article", undefined, "message assistant final");
         const statusLabel = { complete: "Critères satisfaits", "no-progress": "Arrêt faute de progrès", "limit-reached": "Plafond atteint" }[turn.result.status] ?? "Dialogue terminé";
         answer.append(node("span", `Orcheflow · ${statusLabel}`, "message-label"), node("p", turn.result.final));
         if (turn.result.criteria?.length) answer.append(node("pre", JSON.stringify(turn.result.criteria, null, 2)));
         if (turn.fileReferences?.length) answer.append(node("p", `Fichiers créés ou modifiés pendant cette exécution : ${turn.fileReferences.join(", ")}`, "muted"));
-        answer.append(node("p", `${turn.result.calls} appel(s)`));
+        answer.append(node("p", `${turn.result.calls ?? turn.report?.totalAttempts ?? 0} appel(s)`));
         messages.append(answer);
       }
-      if (turn.error) messages.append(node("p", turn.error, "notice"));
+      if (turn.error) messages.append(node("p", turn.error, "notice failure"));
       continue;
     }
-    const assistant = node("article", undefined, "message assistant");
+    messages.append(user);
+    if (turn.progress?.length) messages.append(progressBlock(turn));
+    const assistant = node("article", undefined, `message assistant${turn.result ? " final" : ""}`);
     assistant.append(node("span", "Orcheflow", "message-label"));
     if (turn.result) {
       if (turn.mode === "autonomous") {
@@ -266,8 +382,9 @@ function render() {
         assistant.append(checks);
         assistant.append(node("p", `Cycles de correction : ${turn.result.correctionCycles} · Appels agents : ${turn.result.totalCalls}`));
         if (turn.fileReferences?.length) assistant.append(node("p", `Fichiers créés ou modifiés : ${turn.fileReferences.join(", ")}`, "muted"));
+        if (turn.result.relayPath) assistant.append(node("p", `Fichier de relais : ${turn.result.relayPath}`, "muted"));
         for (const limitation of turn.result.limitations) assistant.append(node("p", limitation, "muted"));
-        messages.append(user, assistant);
+        messages.append(assistant);
         continue;
       }
       assistant.append(node("p", turn.result.final));
@@ -277,15 +394,20 @@ function render() {
         assistant.append(detail);
       }
       if (turn.fileReferences?.length) assistant.append(node("p", `Fichiers créés ou modifiés : ${turn.fileReferences.join(", ")}`, "muted"));
+    } else if (turn.error) {
+      messages.append(node("p", turn.error, "notice failure"));
+      continue;
+    } else if (turn.progress?.length) {
+      continue;
     } else {
-      assistant.append(node("p", turn.error ?? "Équipe au travail…"));
+      assistant.append(node("p", "Démarrage…"));
     }
-    messages.append(user, assistant);
+    messages.append(assistant);
   }
   historyList();
   syncControls();
   saveConversationsNow();
-  byId("chat-scroll").scrollTop = byId("chat-scroll").scrollHeight;
+  if (follow) scrollToBottom();
 }
 
 function questionForm(turn) {
@@ -380,6 +502,7 @@ function activateConversation(thread) {
   setNotice(thread.workspaceMissing ? `Le dossier sauvegardé n’est plus disponible : ${thread.project.root}. Choisissez un nouveau dossier.` : "");
   renderWorkspace();
   render();
+  scrollToBottom();
   resetActivity();
   refreshFiles();
 }
@@ -502,6 +625,7 @@ function resetActivity(selectedTurn = activeThread?.turns.at(-1)) {
     }
     byId("activity").replaceChildren(...rows);
     for (const exchange of selectedTurn?.exchanges ?? []) showDialogueTurn(exchange, true);
+    if (selectedTurn?.result?.finishedEarly) markUnusedTurns();
     if (selectedTurn?.report) showReport(selectedTurn.report);
     else byId("activity-summary").textContent = selectedTurn?.error ?? "Aucune exécution en cours.";
     return;
@@ -527,6 +651,13 @@ function resetActivity(selectedTurn = activeThread?.turns.at(-1)) {
     showReport(report);
   } else {
     byId("activity-summary").textContent = "Aucune exécution en cours.";
+  }
+}
+
+/** Les tours prévus mais inutiles ne doivent pas sembler en attente. */
+function markUnusedTurns() {
+  for (const row of byId("activity").children) {
+    if (!row.dataset.status) row.textContent = row.textContent.replace("En attente", "Non nécessaire");
   }
 }
 
@@ -608,8 +739,15 @@ async function submit(event) {
   resetActivity();
   byId("activity-summary").textContent = "Démarrage…";
   render();
+  scrollToBottom();
+  progressClock = setInterval(() => {
+    const title = byId("messages").querySelector(".progress[data-live] > summary");
+    if (title) title.textContent = progressTitle(turn);
+  }, 1000);
 
   function receive(record) {
+    if (record.type === "debug") { logDebug(record, turn); return; }
+    if (record.type === "progress") addProgress(turn, record);
     if (record.type === "product.status") {
       turn.productStatus = record.status;
       if (record.provider) {
@@ -632,6 +770,11 @@ async function submit(event) {
       if (event.type === "stage.succeeded") logAgent(event.provider, `${event.stage} · réponse reçue en ${event.durationMs} ms`, "info", turn);
       if (event.type === "stage.failed") logAgent(event.provider, `${event.stage} · ${event.errorCode} après ${event.durationMs} ms`, "error", turn);
       if (event.type === "stage.retry_scheduled") logAgent(event.provider, `${event.stage} · relance planifiée (${event.nextAttempt})`, "info", turn);
+    }
+    if (record.type === "agent.retry") {
+      const wait = `${record.delayMs / 1000} s`;
+      logAgent(record.provider, `${record.errorCode} · relance ${record.retry}/${record.maxRetries} dans ${wait}`, "error", turn);
+      byId("activity-summary").textContent = `${record.provider} · relance ${record.retry}/${record.maxRetries} dans ${wait}`;
     }
     if (record.type === "context") {
       turn.context = record;
@@ -678,6 +821,7 @@ async function submit(event) {
       turn.autonomousStatus = record.status;
       byId("activity-summary").textContent = `${record.detail} · ${record.calls} appel(s)`;
     }
+    if (record.type === "dialogue.finished-early") markUnusedTurns();
     if (record.type === "result") {
       turn.result = record.result;
       if (turn.mode === "autonomous-dialogue") turn.state = record.result.status;
@@ -738,7 +882,8 @@ async function submit(event) {
     turn.error = controller.signal.aborted ? "Interruption demandée." : error.message;
     turn.state = controller.signal.aborted ? "interrupted" : "failed";
   } finally {
-    if (!turn.report) {
+    clearInterval(progressClock);
+    if (!turn.report && !turn.result) {
       byId("activity-summary").textContent = turn.error || (controller.signal.aborted
         ? "Arrêt demandé au serveur." : "Exécution interrompue.");
     }
@@ -751,6 +896,7 @@ async function submit(event) {
     delete turn.filesBefore;
     touchConversation();
     render();
+    renderAgentConsoles();
     renderWorkspace();
     await refreshFiles();
     input.focus();
@@ -758,6 +904,21 @@ async function submit(event) {
 }
 
 byId("composer").addEventListener("submit", submit);
+byId("copy-debug").addEventListener("click", async () => {
+  const turn = activeThread?.turns.at(-1);
+  if (!turn) return;
+  const text = diagnosticText(turn);
+  let copied = false;
+  try { await navigator.clipboard.writeText(text); copied = true; }
+  catch {
+    // Certains navigateurs intégrés refusent l'API : repli sur une sélection temporaire.
+    const field = node("textarea"); field.value = text; field.className = "visually-hidden";
+    document.body.append(field); field.select();
+    copied = document.execCommand("copy");
+    field.remove();
+  }
+  setNotice(copied ? "Diagnostic copié." : "Copie impossible. Sélectionnez le texte des consoles.");
+});
 input.addEventListener("input", syncControls);
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -860,7 +1021,7 @@ try {
       for (const turn of thread.turns.filter((item) => item.state === "running")) {
         turn.state = "interrupted";
         turn.error = "Cette exécution a été interrompue lorsque l’interface s’est fermée. Elle n’a pas été relancée.";
-        turn.completedAt = new Date().toISOString();
+        turn.completedAt = thread.updatedAt;
         delete turn.filesBefore;
       }
       thread.updatedAt = new Date().toISOString();

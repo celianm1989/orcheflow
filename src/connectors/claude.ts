@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { classifyError, isRecord, OrcheflowError } from "../errors.js";
 import { readClaudeStream, type ActivityObserver } from "./activity.js";
+import type { DebugObserver } from "./debug.js";
 import { cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
 import type { AgentAccessMode } from "../dialogue.js";
 
@@ -31,9 +32,10 @@ export async function callClaude(
   target?: ProcessTarget,
   access: AgentAccessMode = "read-only",
   onActivity?: ActivityObserver,
+  onDebug?: DebugObserver,
 ): Promise<string> {
   const args = claudeArgs(access, Boolean(onActivity));
-  const stream = onActivity && readClaudeStream(onActivity, target?.cwd ?? process.cwd());
+  const stream = onActivity && readClaudeStream(onActivity, target?.cwd ?? process.cwd(), onDebug);
   const command = cliCommand(["claude", ...args]);
   // cmd.exe must receive the literal empty quotes. Keep this command static.
   const { code, output, errors } = await runCli("Claude", command, prompt, {
@@ -43,7 +45,7 @@ export async function callClaude(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },
-  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined, access === "workspace-write", stream?.onLine);
+  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined, access === "workspace-write", stream?.onLine, onDebug);
 
   const context = { provider: "Claude", exitCode: code } as const;
   let response: unknown;

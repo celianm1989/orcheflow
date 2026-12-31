@@ -3,10 +3,14 @@ import { addAbortListener } from "node:events";
 import { join } from "node:path";
 import { throwIfCancelled, WorkflowCancelledError } from "../cancellation.js";
 import { classifyError, OrcheflowError, type LauncherTermination, type Provider } from "../errors.js";
+import { safeDebug, type DebugObserver } from "./debug.js";
 
-const defaultTimeoutMs = 120_000;
-const defaultClaudeWriteTimeoutMs = 600_000;
+// Codex attend 300 s sans donnée avant de se reconnecter : le délai doit lui laisser le temps de reprendre.
+const defaultTimeoutMs = 600_000;
 const launcherCloseGraceMs = 2500;
+const silenceNoticeMs = 30_000;
+// Après une coupure annoncée, un silence de cette durée vaut une connexion perdue.
+const lostConnectionMs = 120_000;
 
 export interface ProcessTarget {
   file: string;
@@ -29,11 +33,11 @@ export class AgentTimeoutError extends OrcheflowError<"AGENT_TIMEOUT"> {
   }
 }
 
-/** Délai d'un appel : valeur explicite, variable d'écriture Claude, variable générale, puis défaut. */
-export function resolveTimeout(agent: Provider, explicitMs?: number, claudeWrite = false): number {
-  const useWriteVariable = claudeWrite && process.env.ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS !== undefined;
-  const variable = useWriteVariable ? "ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS" : "ORCHEFLOW_AGENT_TIMEOUT_MS";
-  const raw = explicitMs ?? process.env[variable] ?? (claudeWrite ? defaultClaudeWriteTimeoutMs : defaultTimeoutMs);
+/** Délai d'un appel : valeur explicite, variable d'écriture, variable générale, puis défaut. */
+export function resolveTimeout(agent: Provider, explicitMs?: number, write = false): number {
+  const useWriteVariable = write && process.env.ORCHEFLOW_WRITE_TIMEOUT_MS !== undefined;
+  const variable = useWriteVariable ? "ORCHEFLOW_WRITE_TIMEOUT_MS" : "ORCHEFLOW_AGENT_TIMEOUT_MS";
+  const raw = explicitMs ?? process.env[variable] ?? defaultTimeoutMs;
   const delay = Number(raw);
   if (!/^\d+$/.test(String(raw)) || !Number.isInteger(delay) || delay < 1 || delay > 2_147_483_647) {
     throw new OrcheflowError("INVALID_CONFIGURATION", {
@@ -86,11 +90,13 @@ export async function runCli(
   timeoutMs?: number,
   signal?: AbortSignal,
   target?: ProcessTarget & { args: string[] },
-  claudeWrite = false,
-  onLine?: (line: string) => void,
+  write = false,
+  onLine?: (line: string) => boolean | void,
+  onDebug?: DebugObserver,
 ): Promise<{ code: number | null; output: string; errors: string }> {
   throwIfCancelled(signal, agent);
-  const delay = resolveTimeout(agent, timeoutMs, claudeWrite);
+  const delay = resolveTimeout(agent, timeoutMs, write);
+  const debug = safeDebug(onDebug);
 
   return new Promise((resolve, reject) => {
     let child: ChildProcessWithoutNullStreams;
@@ -115,17 +121,51 @@ export async function runCli(
     let closeGraceTimer: NodeJS.Timeout | undefined;
     let stopping: ((status: LauncherTermination) => OrcheflowError) | undefined;
     let abortListener: ReturnType<typeof addAbortListener> | undefined;
-    const timer = setTimeout(() => fail((status) => new AgentTimeoutError(agent, delay, status)), delay);
+    const timer = setTimeout(() => {
+      stopRequested("timeout");
+      fail((status) => new AgentTimeoutError(agent, delay, status));
+    }, delay);
+
+    // Mesures de diagnostic : des tailles et des durées, jamais le contenu des flux.
+    let lastOutputAt = Date.now();
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    // onLine renvoie true quand la ligne annonce une coupure. Toute autre ligne prouve que l'appel a repris.
+    let lostTimer: NodeJS.Timeout | undefined;
+    const readLine = (line: string) => {
+      if (onLine!(line) !== true) {
+        if (lostTimer) clearTimeout(lostTimer);
+        lostTimer = undefined;
+        return;
+      }
+      // Les annonces suivantes ne prolongent pas l'attente.
+      if (lostTimer || settled) return;
+      lostTimer = setTimeout(() => {
+        stopRequested("connection-lost");
+        fail((launcherTermination) => new OrcheflowError("NETWORK_ERROR", { provider: agent, launcherTermination }));
+      }, lostConnectionMs);
+    };
+    const silentMs = () => Date.now() - lastOutputAt;
+    const stopRequested = (reason: "timeout" | "connection-lost" | "cancelled" | "process-error") => {
+      if (!settled) debug?.({ step: "stop-requested", reason, silentMs: silentMs() });
+    };
+    debug?.({ step: "process-started", pid: child.pid, write, timeoutMs: delay, promptBytes: Buffer.byteLength(prompt) });
+    const silenceTimer = debug && setInterval(() => {
+      if (silentMs() >= silenceNoticeMs - 1_000) debug({ step: "silence", silentMs: silentMs() });
+    }, silenceNoticeMs);
 
     // Avec onLine, les lignes sont lues à leur arrivée et output ne garde que la ligne incomplète.
     const collectOutput = (data: string) => {
+      if (!stdoutBytes) debug?.({ step: "first-output" });
+      lastOutputAt = Date.now();
+      stdoutBytes += Buffer.byteLength(data);
       output += data;
       if (!onLine || !data.includes("\n")) return;
       const lines = output.split("\n");
       output = lines.pop()!;
-      for (const line of lines) onLine(line);
+      for (const line of lines) readLine(line);
     };
-    const collectErrors = (data: string) => { errors += data; };
+    const collectErrors = (data: string) => { stderrBytes += Buffer.byteLength(data); errors += data; };
     child.once("spawn", () => { spawned = true; });
 
     function finish(): boolean {
@@ -134,6 +174,8 @@ export async function runCli(
       }
       settled = true;
       clearTimeout(timer);
+      if (lostTimer) clearTimeout(lostTimer);
+      clearInterval(silenceTimer);
       abortListener?.[Symbol.dispose]();
       child.stdout.off("data", collectOutput);
       child.stderr.off("data", collectErrors);
@@ -174,14 +216,17 @@ export async function runCli(
       }
     }
 
-    const onError = (error: Error) => fail((launcherTermination) =>
-      classifyError(error, { provider: agent, launcherTermination }, "PROCESS_FAILED"));
+    const onError = (error: Error) => {
+      stopRequested("process-error");
+      fail((launcherTermination) => classifyError(error, { provider: agent, launcherTermination }, "PROCESS_FAILED"));
+    };
     child.stdout.setEncoding("utf8").on("data", collectOutput);
     child.stderr.setEncoding("utf8").on("data", collectErrors);
 
     child.on("error", onError);
     child.stdin.on("error", onError);
     child.once("close", (code) => {
+      debug?.({ step: "process-closed", exitCode: code, stdoutBytes, stderrBytes });
       child.off("error", onError);
       child.stdin.off("error", onError);
       if (stopping && child.pid !== undefined) {
@@ -194,8 +239,11 @@ export async function runCli(
       }
     });
     if (signal) {
-      const onAbort = () => fail((launcherTermination) =>
-        new WorkflowCancelledError(signal.reason, { provider: agent, launcherTermination }));
+      const onAbort = () => {
+        stopRequested("cancelled");
+        fail((launcherTermination) =>
+          new WorkflowCancelledError(signal.reason, { provider: agent, launcherTermination }));
+      };
       if (signal.aborted) {
         onAbort();
         return;

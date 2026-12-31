@@ -6,6 +6,7 @@ import { parse } from "smol-toml";
 import { throwIfCancelled } from "../cancellation.js";
 import { classifyError, OrcheflowError } from "../errors.js";
 import { readCodexStream, type ActivityObserver } from "./activity.js";
+import { connectionCause, type DebugObserver } from "./debug.js";
 import { cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
 
 const baseCommand = [
@@ -66,6 +67,22 @@ function disabledEntries(layer: Record<string, unknown>, key: "mcp_servers" | "p
   return overrides;
 }
 
+/**
+ * Le transport WebSocket de Codex peut se couper puis rester muet 300 s (openai/codex#43045, #27625).
+ * Ce fournisseur vise le même service avec la même authentification, en HTTPS. Un fournisseur choisi par l'utilisateur est respecté.
+ */
+function httpsTransport(config: Record<string, unknown>): string[] {
+  const profile = typeof config.profile === "string" && isTable(config.profiles) ? config.profiles[config.profile] : undefined;
+  const customized = [config, ...(isTable(profile) ? [profile] : [])].some((layer) =>
+    layer.openai_base_url !== undefined || (layer.model_provider !== undefined && layer.model_provider !== "openai"));
+  if (customized || process.env.ORCHEFLOW_CODEX_WEBSOCKET === "1") return [];
+  const provider = "model_providers.orcheflow_https";
+  return ["model_provider=orcheflow_https", `${provider}.name=OpenAI`, `${provider}.wire_api=responses`,
+    `${provider}.requires_openai_auth=true`, `${provider}.supports_websockets=false`];
+}
+
+const lostConnections = new Set(["idle-timeout", "connect-failed", "stream-closed", "service-error", "overloaded"]);
+
 export async function callCodex(
   prompt: string,
   spawnProcess = spawn,
@@ -75,6 +92,7 @@ export async function callCodex(
   target?: ProcessTarget,
   access: "read-only" | "workspace-write" = "read-only",
   onActivity?: ActivityObserver,
+  onDebug?: DebugObserver,
 ): Promise<string> {
   throwIfCancelled(signal, "Codex");
   let source: string;
@@ -108,7 +126,7 @@ export async function callCodex(
   // Writes are opt-in per turn. The selected project is the only cwd and no extra writable directory is added.
   const args = ["exec", "--sandbox", access,
     ...baseCommand.slice(1), ...(onActivity ? ["--json"] : []), ...(target ? ["--skip-git-repo-check"] : []),
-    ...[...overrides].flatMap((override) => ["-c", override]), "-"];
+    ...[...httpsTransport(config), ...overrides].flatMap((override) => ["-c", override]), "-"];
   const command = cliCommand(["codex", ...args]);
   if (command.length > 8000) {
     throw new OrcheflowError("INVALID_CONFIGURATION", {
@@ -116,10 +134,10 @@ export async function callCodex(
     });
   }
 
-  const stream = onActivity && readCodexStream(onActivity, target?.cwd ?? process.cwd());
+  const stream = onActivity && readCodexStream(onActivity, target?.cwd ?? process.cwd(), onDebug);
   const { code, output: rawOutput, errors } = await runCli("Codex", command, prompt, {
     windowsVerbatimArguments: true,
-  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined, false, stream?.onLine);
+  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined, access === "workspace-write", stream?.onLine, onDebug);
   const output = stream ? stream.response : rawOutput;
   if (code === 0 && output.trim()) {
     return output.trim();
@@ -128,6 +146,12 @@ export async function callCodex(
   if (code !== 0 && (/^ERROR: Your workspace is out of credits\./m.test(errors) ||
       /^Your workspace is out of credits\./.test(stream?.failure ?? ""))) {
     throw new OrcheflowError("QUOTA_EXHAUSTED", {
+      provider: "Codex", exitCode: code, cause: { stdout: output, stderr: errors },
+    });
+  }
+  const cause = connectionCause(stream?.failure ?? "");
+  if (typeof code === "number" && code !== 0 && (lostConnections.has(cause) || (cause === "unknown" && stream?.reconnecting))) {
+    throw new OrcheflowError("NETWORK_ERROR", {
       provider: "Codex", exitCode: code, cause: { stdout: output, stderr: errors },
     });
   }

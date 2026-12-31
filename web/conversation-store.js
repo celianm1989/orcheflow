@@ -1,7 +1,16 @@
 export const CONVERSATION_STORAGE_KEY = "orcheflow.conversations.v1";
 
+// Retire les marques Markdown (titres, gras) qui gênent la lecture dans la liste.
+export function plainTitle(text) {
+  return String(text ?? "")
+    .replace(/^\s*#{1,6}\s+/gm, "")
+    .replace(/(\s)#{2,6}\s+/g, "$1")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/\s+/g, " ").trim();
+}
+
 export function titleFromMessage(message) {
-  const clean = String(message ?? "").replace(/\s+/g, " ").trim();
+  const clean = plainTitle(message);
   if (!clean) return "Nouvelle conversation";
   return clean.length > 58 ? `${clean.slice(0, 57).trimEnd()}…` : clean;
 }

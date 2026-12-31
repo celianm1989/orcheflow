@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CONVERSATION_STORAGE_KEY, loadConversations, saveConversations, titleFromMessage } from "../../web/conversation-store.js";
+import { CONVERSATION_STORAGE_KEY, loadConversations, plainTitle, saveConversations, titleFromMessage } from "../../web/conversation-store.js";
 
 function memoryStorage(initial = {}) {
   const values = new Map(Object.entries(initial));
@@ -30,4 +30,11 @@ test("conversations : titre court dérivé de la première demande sans appel mo
   assert.equal(titleFromMessage("  Crée  une liste\naccessible  "), "Crée une liste accessible");
   assert.equal(titleFromMessage("x".repeat(80)).length, 58);
   assert.equal(titleFromMessage(""), "Nouvelle conversation");
+});
+
+test("conversations : titre sans marques Markdown, y compris pour un titre déjà enregistré", () => {
+  assert.equal(titleFromMessage("# Contexte\n\n## Objectif\nCréer **une page**"), "Contexte Objectif Créer une page");
+  assert.equal(plainTitle("# Mission ## Objectif : corriger…"), "Mission Objectif : corriger…");
+  assert.equal(plainTitle("Porter le module C# vers #core"), "Porter le module C# vers #core");
+  assert.equal(titleFromMessage("# "), "Nouvelle conversation");
 });

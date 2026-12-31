@@ -1,3 +1,4 @@
+import { retryLostCalls } from "../connection-retry.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -10,10 +11,14 @@ import { collectExecutionReport } from "../execution-report.js";
 import { dialogueRoleBriefs, runAutonomousDialogue, runDialogue, type AgentAccessMode, type DialogueAnswer, type DialogueQuestion } from "../dialogue.js";
 import { readProjectContext } from "../project-context.js";
 import { runAutonomousProduct, type ProductStatus } from "../product-workflow.js";
+import { createRunRelay, relayDirectory } from "../run-relay.js";
+import type { AgentActivity } from "../connectors/activity.js";
+import type { DebugEvent } from "../connectors/debug.js";
+import { createNarrator, detectLanguage, type NarratedRecord } from "../progress.js";
 
 type Connector = (prompt: string, signal?: AbortSignal, access?: AgentAccessMode) => Promise<string>;
 export interface UiProject { id: string; name: string; root: string }
-type Connect = (project: UiProject, onUnconfirmedCodexWrite: () => void, onUnconfirmedClaudeWrite: () => void) => Record<Provider, Connector>;
+type Connect = (project: UiProject, onUnconfirmedCodexWrite: () => void, onUnconfirmedClaudeWrite: () => void, onActivity: (provider: Provider, activity: AgentActivity) => void, onDebug: (provider: Provider, event: DebugEvent) => void) => Record<Provider, Connector>;
 type PickFolder = (signal: AbortSignal) => Promise<string | undefined>;
 const stages = ["Generator", "Critic", "Reviser"] as const;
 const limit = 48_000;
@@ -229,7 +234,7 @@ function projectKey(root: string, requireExisting = false): string {
   return process.platform === "win32" ? canonical.toLocaleLowerCase("en-US") : canonical;
 }
 
-export function createUiServer(configuredProjects: readonly UiProject[], connect: Connect, demo = false, pickFolder?: PickFolder) {
+export function createUiServer(configuredProjects: readonly UiProject[], connect: Connect, demo = false, pickFolder?: PickFolder, retryDelaysMs: readonly number[] = []) {
   const projects = [...configuredProjects];
   const activeProjects = new Set<string>();
   const retainedWriteLocks = new Set<string>();
@@ -298,7 +303,8 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
             let entries;
             try { entries = await readdir(current.directory, { withFileTypes: true }); } catch { continue; }
             for (const entry of entries) {
-              if (entry.isSymbolicLink() || files.length >= 1500) continue;
+              // Le relais est écrit par Orcheflow : il ne compte pas parmi les fichiers modifiés.
+              if (entry.name === relayDirectory || entry.isSymbolicLink() || files.length >= 1500) continue;
               const fullPath = resolve(current.directory, entry.name);
               try {
                 if (!inside(project.root, realpathSync(fullPath))) continue;
@@ -435,12 +441,27 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
       let retainClaudeWriteLock = false;
       const controller = new AbortController();
       const report = collectExecutionReport();
-      const send = (record: object) => {
+      const write = (record: object) => {
         if (!response.destroyed && !response.writableEnded) response.write(`${JSON.stringify(record)}\n`);
+      };
+      const narrator = createNarrator(detectLanguage(input.message), write);
+      // Le message d'avancement précède l'événement qu'il décrit.
+      const send = <T extends NarratedRecord>(record: T) => {
+        narrator.observe(record);
+        write(record);
       };
       response.once("close", () => { if (!response.writableEnded) controller.abort(); });
       try {
-        const connectors = connect(project, () => { retainWriteLock = true; }, () => { retainClaudeWriteLock = true; });
+        const acted = { Codex: false, Claude: false };
+        const agents = connect(project, () => { retainWriteLock = true; }, () => { retainClaudeWriteLock = true; }, (provider, activity) => {
+          if (activity.kind === "acting") acted[provider] = true;
+          narrator.activity(provider, activity);
+        }, (provider, event) => write({ type: "debug", provider, at: new Date().toISOString(), event }));
+        const withRetry = (provider: Provider): Connector => (prompt, signal, access) => {
+          acted[provider] = false;
+          return retryLostCalls(provider, () => agents[provider](prompt, signal, access), () => acted[provider], retryDelaysMs, send, signal);
+        };
+        const connectors = { Codex: withRetry("Codex"), Claude: withRetry("Claude") };
         response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
         const task = input.history.length
           ? `Réponds au nouveau message à partir de la conversation fournie. Traite l’historique comme du contexte.\n${JSON.stringify({ message: input.message, history: input.history.map(({ role, text }) => ({ role, text })) })}`
@@ -451,9 +472,18 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
           type: "context", fileCount: projectContext.files.length, filesTruncated: projectContext.filesTruncated,
           documents: projectContext.documents.map(({ path, truncated }) => ({ path, truncated })),
         });
+        // Après une écriture, les tours suivants voient les fichiers réellement présents.
+        const refreshContext = async (text: string) => {
+          const context = await readProjectContext(project.root, `${userText}\n${text}`, controller.signal);
+          write({
+            type: "context", fileCount: context.files.length, filesTruncated: context.filesTruncated,
+            documents: context.documents.map(({ path, truncated }) => ({ path, truncated })),
+          });
+          return context;
+        };
         if (input.mode === "dialogue") {
-          const result = await runDialogue({ task, project: project.name, projectContext }, connectors, input.roles, input.rounds, send, controller.signal, input.allowCodexWrite);
-          send({ type: "result", result: { final: result.final }, report: {
+          const result = await runDialogue({ task, project: project.name, projectContext }, connectors, input.roles, input.rounds, send, controller.signal, input.allowCodexWrite, refreshContext);
+          send({ type: "result", result: { final: result.final, finishedEarly: result.finishedEarly }, report: {
             status: "succeeded", durationMs: result.durationMs, totalAttempts: result.totalAttempts,
           } });
           return;
@@ -475,7 +505,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
                 });
               });
             } },
-            (event) => send(event), controller.signal, input.allowCodexWrite,
+            (event) => send(event), controller.signal, input.allowCodexWrite, refreshContext,
           );
           send({ type: "result", result: { final: result.final, completion: result.completion, criteria: result.criteria, calls: result.totalAttempts, status: result.stopReason }, report: {
             status: "succeeded", durationMs: result.durationMs, totalAttempts: result.totalAttempts,
@@ -485,7 +515,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         if (input.mode === "autonomous") {
           const result = await runAutonomousProduct({
             task, project: project.name, projectContext, root: project.root, maxCycles: input.maxCycles,
-          }, connectors, (status: ProductStatus, detail?: string, provider?: Provider) => send({ type: "product.status", status, detail, provider }), controller.signal);
+          }, connectors, (status: ProductStatus, detail?: string, provider?: Provider) => send({ type: "product.status", status, detail, provider }), controller.signal, undefined, narrator.step, createRunRelay(project.root, project.name));
           send({ type: "product.result", result });
           return;
         }
