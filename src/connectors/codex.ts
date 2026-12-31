@@ -5,11 +5,11 @@ import { join } from "node:path";
 import { parse } from "smol-toml";
 import { throwIfCancelled } from "../cancellation.js";
 import { classifyError, OrcheflowError } from "../errors.js";
+import { readCodexStream, type ActivityObserver } from "./activity.js";
 import { cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
 
 const baseCommand = [
   "exec",
-  "--sandbox", "read-only",
   "-m", "gpt-6.2-sol",
   "--web-search", "disabled",
   "--no-read-memories",
@@ -73,6 +73,8 @@ export async function callCodex(
   timeoutMs?: number,
   signal?: AbortSignal,
   target?: ProcessTarget,
+  access: "read-only" | "workspace-write" = "read-only",
+  onActivity?: ActivityObserver,
 ): Promise<string> {
   throwIfCancelled(signal, "Codex");
   let source: string;
@@ -103,7 +105,10 @@ export async function callCodex(
       }
     }
   }
-  const args = [...baseCommand, ...[...overrides].flatMap((override) => ["-c", override]), "-"];
+  // Writes are opt-in per turn. The selected project is the only cwd and no extra writable directory is added.
+  const args = ["exec", "--sandbox", access,
+    ...baseCommand.slice(1), ...(onActivity ? ["--json"] : []), ...(target ? ["--skip-git-repo-check"] : []),
+    ...[...overrides].flatMap((override) => ["-c", override]), "-"];
   const command = cliCommand(["codex", ...args]);
   if (command.length > 8000) {
     throw new OrcheflowError("INVALID_CONFIGURATION", {
@@ -111,11 +116,20 @@ export async function callCodex(
     });
   }
 
-  const { code, output, errors } = await runCli("Codex", command, prompt, {
+  const stream = onActivity && readCodexStream(onActivity, target?.cwd ?? process.cwd());
+  const { code, output: rawOutput, errors } = await runCli("Codex", command, prompt, {
     windowsVerbatimArguments: true,
-  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined);
+  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined, false, stream?.onLine);
+  const output = stream ? stream.response : rawOutput;
   if (code === 0 && output.trim()) {
     return output.trim();
+  }
+  // Exact CLI line, anchored so that text echoed from a prompt is less likely to match. Never retried.
+  if (code !== 0 && (/^ERROR: Your workspace is out of credits\./m.test(errors) ||
+      /^Your workspace is out of credits\./.test(stream?.failure ?? ""))) {
+    throw new OrcheflowError("QUOTA_EXHAUSTED", {
+      provider: "Codex", exitCode: code, cause: { stdout: output, stderr: errors },
+    });
   }
   throw new OrcheflowError(code === 0 ? "INVALID_RESPONSE" : "PROCESS_FAILED", {
     provider: "Codex", exitCode: code, cause: { stdout: output, stderr: errors },

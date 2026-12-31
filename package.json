@@ -6,7 +6,7 @@
     "start": "tsx src/index.ts",
     "ui": "tsx src/ui/start.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts"
+    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts src/project-context.test.ts src/product-workflow.test.ts src/dialogue.test.ts src/ui/conversation-store.test.js"
   },
   "repository": {
     "type": "git",

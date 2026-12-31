@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Liste de courses</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="/styles.css">
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <main>
+      <h1>Liste de courses</h1>
+
+      <form id="add-form">
+        <label for="item-name">Nom de l’article</label>
+        <div class="add-row">
+          <input id="item-name" type="text" maxlength="100" autocomplete="off" required>
+          <button type="submit">Ajouter</button>
+        </div>
+      </form>
+
+      <p id="error" role="alert"></p>
+      <p id="status" class="visually-hidden" role="status"></p>
+
+      <ul id="items" role="list" aria-label="Articles"></ul>
+      <p id="empty" hidden>Votre liste est vide.</p>
+
+      <noscript>Cette page nécessite JavaScript.</noscript>
+    </main>
+  </body>
+</html>

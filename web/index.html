@@ -11,16 +11,26 @@
 <body>
   <header class="topbar">
     <a class="brand" href="/" aria-label="Orcheflow accueil"><span class="mark" aria-hidden="true">⌘</span>Orcheflow</a>
+    <div class="workspace-header"><span id="workspace-path">Dossier de travail en préparation</span><button id="open-workspace" type="button" disabled>Ouvrir le dossier</button><button id="change-workspace" type="button" hidden>Changer…</button></div>
     <div class="top-status"><span class="status-dot"></span><span id="mode-label">Espace local</span></div>
   </header>
   <div class="workspace">
     <aside class="sidebar" aria-label="Projets et discussions">
       <label class="eyebrow" for="project">Projet de travail</label>
       <select id="project" class="project-select" disabled><option>Chargement…</option></select>
+      <button id="pick-project" class="pick-project" type="button" hidden>Choisir un dossier…</button>
       <button id="new" class="new-thread" type="button" disabled><span aria-hidden="true">＋</span> Nouvelle discussion</button>
+      <label class="visually-hidden" for="conversation-search">Rechercher une conversation</label>
+      <input id="conversation-search" class="conversation-search" type="search" placeholder="Rechercher une conversation…">
       <div class="sidebar-heading">Discussions</div>
-      <nav id="threads" class="threads" aria-label="Discussions du projet"></nav>
-      <div class="sidebar-foot">Historique dans cet onglet</div>
+      <nav id="threads" class="threads" aria-label="Discussions enregistrées"></nav>
+      <details id="file-explorer" class="file-explorer">
+        <summary>Fichiers du projet</summary>
+        <div id="breadcrumbs" class="breadcrumbs"></div>
+        <div class="explorer-actions"><button id="up-folder" type="button">Dossier parent</button><button id="create-folder" type="button">Nouveau dossier</button><button id="refresh-files" type="button">Actualiser</button></div>
+        <div id="file-tree" class="file-tree" role="tree"></div>
+      </details>
+      <div class="sidebar-foot">Historique conservé dans ce navigateur</div>
     </aside>
     <main class="conversation">
       <div class="chat-scroll" id="chat-scroll">
@@ -46,17 +56,76 @@
             <button id="send" type="submit" class="send" disabled>Envoyer <span aria-hidden="true">↑</span></button>
           </div>
         </form>
-        <p class="composer-note">Les agents produisent du texte. Les protections des connecteurs restent actives.</p>
+        <label class="write-consent" for="allow-codex-write">
+          <input id="allow-codex-write" type="checkbox">
+          <span><strong id="write-consent-title">Autoriser Codex à modifier ce projet pour ce tour</strong><small id="write-consent-help">Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.</small></span>
+        </label>
+        <p class="composer-note">Orcheflow transmet aux agents la liste des fichiers du projet, ses documents de présentation et les fichiers que vous nommez. Les modifications autorisées de Codex sont limitées au dossier de travail sélectionné.</p>
       </div>
     </main>
     <aside class="settings" aria-label="Configuration du workflow">
       <h2>Équipe d’agents</h2>
-      <p class="muted">Attribuez un fournisseur à chaque étape.</p>
-      <div id="roles" class="roles"></div>
+      <label class="mode-label" for="strategy">Mode de collaboration</label>
+      <select id="strategy">
+        <option value="dialogue">Dialogue Codex ↔ Claude</option>
+        <option value="workflow">Proposition, critique et révision</option>
+        <option value="autonomous">Produit autonome · cadrage, code, vérification</option>
+      </select>
+      <div id="dialogue-settings" class="roles dialogue-settings">
+        <div class="role">
+          <label for="codex-role">Rôle de Codex</label>
+          <input id="codex-role" type="text" maxlength="120" value="Product Owner" aria-describedby="codex-brief" required>
+          <p id="codex-brief" class="role-brief"></p>
+        </div>
+        <div class="role">
+          <label for="claude-role">Rôle de Claude</label>
+          <input id="claude-role" type="text" maxlength="120" value="Ingénieur développeur" aria-describedby="claude-brief" required>
+          <p id="claude-brief" class="role-brief"></p>
+        </div>
+        <label class="mode-label" for="dialogue-mode">Rythme du dialogue</label>
+        <select id="dialogue-mode">
+          <option value="manual" selected>Allers-retours personnalisés</option>
+          <option value="autonomous">Autonome · critères et questions</option>
+        </select>
+        <label id="rounds-label" class="mode-label" for="rounds">Allers-retours</label>
+        <select id="rounds">
+          <option value="1">1 aller-retour · 2 appels</option>
+          <option value="2" selected>2 allers-retours · 4 appels</option>
+          <option value="3">3 allers-retours · 6 appels</option>
+        </select>
+        <div id="max-calls-setting" hidden>
+          <label class="mode-label" for="max-calls">Plafond d’appels (sécurité)</label>
+          <select id="max-calls">
+            <option value="4">4 appels</option><option value="6" selected>6 appels</option>
+            <option value="8">8 appels</option><option value="12">12 appels</option>
+          </select>
+          <p class="role-brief">Orcheflow s’arrête dès que les critères sont satisfaits. Le plafond évite les boucles et limite les appels.</p>
+        </div>
+      </div>
+      <div id="roles" class="roles dialogue-settings" hidden></div>
+      <div id="autonomous-settings" class="roles" hidden>
+        <div class="role"><strong>Codex · Product Owner et reviewer</strong><p class="role-brief">Cadre les critères, puis vérifie le produit et les résultats des commandes.</p></div>
+        <div class="role"><strong>Claude · Ingénieur développeur</strong><p class="role-brief">Crée et corrige les fichiers du projet, sans outil de commande.</p></div>
+        <label class="mode-label" for="max-cycles">Cycles de correction maximum</label>
+        <select id="max-cycles"><option value="0">0 · aucun cycle</option><option value="1">1 cycle</option><option value="2" selected>2 cycles</option><option value="3">3 cycles</option></select>
+        <p class="role-brief">Orcheflow exécute uniquement les scripts npm déclarés test, typecheck et build, dans cet ordre. Il n’installe rien.</p>
+      </div>
       <section class="activity">
         <h2>Exécution</h2>
+        <p id="shared-context" class="muted" hidden></p>
         <ol id="activity"></ol>
         <p id="activity-summary" class="muted" role="status">Aucune exécution en cours.</p>
+      </section>
+      <section class="agent-consoles" aria-label="Consoles des agents">
+        <h2>Consoles des agents</h2>
+        <details class="agent-console" open>
+          <summary>Codex</summary>
+          <ol id="console-Codex" class="console-output" role="log" aria-live="polite"></ol>
+        </details>
+        <details class="agent-console" open>
+          <summary>Claude</summary>
+          <ol id="console-Claude" class="console-output" role="log" aria-live="polite"></ol>
+        </details>
       </section>
     </aside>
   </div>

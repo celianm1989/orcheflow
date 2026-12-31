@@ -17,7 +17,7 @@ const messages = {
 export type ErrorCode = keyof typeof messages;
 export type Provider = "Codex" | "Claude";
 export type Stage = "Generator" | "Critic" | "Reviser";
-export type LauncherTermination = "confirmed" | "unconfirmed";
+export type LauncherTermination = "not-started" | "confirmed" | "unconfirmed";
 
 interface ErrorContext {
   provider?: Provider;

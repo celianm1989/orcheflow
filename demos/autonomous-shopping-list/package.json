@@ -1,0 +1,14 @@
+{
+  "name": "liste-courses-poc",
+  "version": "1.0.0",
+  "description": "Liste de courses locale, sans dépendance externe",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node start.js",
+    "test": "node --test"
+  }
+}

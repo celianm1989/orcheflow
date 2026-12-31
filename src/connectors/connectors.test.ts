@@ -17,7 +17,7 @@ import { WorkflowCancelledError } from "../cancellation.js";
 import { main } from "../cli.js";
 import { classifyError, OrcheflowError } from "../errors.js";
 import { createOrchestrator } from "../orchestrator.js";
-import { callClaude } from "./claude.js";
+import { callClaude, claudeArgs } from "./claude.js";
 import { callCodex } from "./codex.js";
 import { AgentTimeoutError } from "./run-cli.js";
 
@@ -95,14 +95,22 @@ test("Claude reçoit un argument vide après --tools et le prompt uniquement sur
   const result = JSON.parse(await callClaude(prompt, launch));
   assert.deepEqual(result, {
     args: [
-      "-p", "--output-format", "json", "--safe-mode", "--restricted", "--tools", "",
+      "-p", "--output-format", "json", "--safe-mode", "--restricted",
       "--strict-mcp-config", "--no-chrome", "--permission-prompts", "none",
-      "--permission-mode", "dontAsk", "--disable-slash-commands", "--no-session-persistence",
+      "--disable-slash-commands", "--no-session-persistence", "--tools", "", "--permission-mode", "dontAsk",
     ],
     stdin: Buffer.from(prompt, "utf8").toString("base64"),
     artifacts: "1",
     cloudMcp: "false",
   });
+});
+
+test("Claude : l’accès autonome n’active que les outils de fichiers dans le workspace", () => {
+  const args = claudeArgs("workspace-write");
+  assert.deepEqual(args.slice(-4), ["--tools", "Read,Edit,Write,Glob,Grep", "--permission-mode", "acceptEdits"]);
+  assert.ok(args.includes("--restricted"));
+  assert.ok(args.includes("--strict-mcp-config"));
+  assert.doesNotMatch(args.join(" "), /Bash|WebFetch|WebSearch/);
 });
 
 test("Codex reçoit uniquement les arguments autorisés et le prompt UTF-8 sur stdin", windowsOnly, async (t) => {
@@ -123,6 +131,16 @@ enabled = true
     ],
     stdin: Buffer.from(prompt, "utf8").toString("base64"),
   });
+});
+
+test("Codex n’obtient l’écriture dans le workspace que sur autorisation explicite", windowsOnly, async (t) => {
+  const { launch } = makeFixture(t);
+  const result = JSON.parse(await callCodex(prompt, launch, emptyCodexConfig, undefined, undefined, undefined, "workspace-write"));
+  assert.deepEqual(result.args.slice(0, 5), ["exec", "--sandbox", "workspace-write", "-m", "gpt-6.2-sol"]);
+  assert.ok(result.args.includes("--disable"));
+  assert.ok(result.args.includes("shell_tool"));
+  assert.equal(result.args.at(-1), "-");
+  assert.equal(result.stdin, Buffer.from(prompt, "utf8").toString("base64"));
 });
 
 test("Codex désactive les entrées nommées et conserve les autres réglages hors de la commande", async () => {
@@ -226,7 +244,8 @@ test("les connecteurs propagent l’échec du démarrage du processus", async (t
   const missing = join(makeFixture(t).cwd, "absent.exe");
   const launch = replaceSpawn(() => spawn(missing));
   const missingProcess = (error: unknown) => error instanceof OrcheflowError &&
-    error.code === "PROCESS_FAILED" && (error.cause as NodeJS.ErrnoException).code === "ENOENT";
+    error.code === "PROCESS_FAILED" && error.launcherTermination === "not-started" &&
+    (error.cause as NodeJS.ErrnoException).code === "ENOENT";
   await assert.rejects(callClaude("", launch), missingProcess);
   await assert.rejects(callCodex("", launch, emptyCodexConfig), missingProcess);
 });
@@ -251,6 +270,7 @@ function fakeChild(t: TestContext) {
     markStarted = resolve;
   });
   const launch = replaceSpawn(() => {
+    queueMicrotask(() => child.emit("spawn"));
     markStarted();
     return child;
   });
@@ -351,6 +371,62 @@ test("timeout : lit le délai dans l’environnement et refuse un délai invalid
   const unexpectedLaunch = replaceSpawn(() => assert.fail("le processus ne doit pas démarrer"));
   process.env.ORCHEFLOW_AGENT_TIMEOUT_MS = "2147483648";
   await assert.rejects(callClaude(prompt, unexpectedLaunch), /ORCHEFLOW_AGENT_TIMEOUT_MS/);
+});
+
+test("timeout : seule l’écriture Claude reçoit le délai long, borné, configurable et annulable", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const names = ["ORCHEFLOW_AGENT_TIMEOUT_MS", "ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS"] as const;
+  const saved = names.map((name) => process.env[name]);
+  const configure = (general?: string, write?: string) => {
+    for (const [index, value] of [general, write].entries()) {
+      if (value === undefined) delete process.env[names[index]];
+      else process.env[names[index]] = value;
+    }
+  };
+  t.after(() => configure(...saved));
+  const expectTimeout = async (delay: number, start: (launch: typeof spawn) => Promise<string>) => {
+    const { kill, launch, started } = fakeChild(t);
+    const rejected = assert.rejects(start(launch), { code: "AGENT_TIMEOUT", timeoutMs: delay, retryable: false });
+    await started;
+    t.mock.timers.tick(delay - 1);
+    assert.equal(kill.mock.callCount(), 0);
+    t.mock.timers.tick(1);
+    await rejected;
+    assert.equal(kill.mock.callCount(), 1);
+  };
+  const write = (launch: typeof spawn, timeoutMs?: number, signal?: AbortSignal) =>
+    callClaude(prompt, launch, timeoutMs, signal, undefined, "workspace-write");
+  const codexWrite = (launch: typeof spawn) =>
+    callCodex(prompt, launch, emptyCodexConfig, undefined, undefined, undefined, "workspace-write");
+
+  configure();
+  await expectTimeout(600_000, write);
+  await expectTimeout(120_000, (launch) => callClaude(prompt, launch));
+  await expectTimeout(120_000, codexWrite);
+  configure(undefined, "900");
+  await expectTimeout(900, write);
+  await expectTimeout(120_000, (launch) => callClaude(prompt, launch));
+  await expectTimeout(120_000, codexWrite);
+  configure("70");
+  await expectTimeout(70, write);
+  configure("70", "900");
+  await expectTimeout(900, write);
+  await expectTimeout(50, (launch) => write(launch, 50));
+
+  configure();
+  const controller = new AbortController();
+  const { kill, launch, started } = fakeChild(t);
+  const cancelled = assert.rejects(write(launch, undefined, controller.signal), { code: "WORKFLOW_CANCELLED" });
+  await started;
+  controller.abort();
+  await cancelled;
+  assert.equal(kill.mock.callCount(), 1);
+
+  const unexpectedLaunch = replaceSpawn(() => assert.fail("le processus ne doit pas démarrer"));
+  for (const invalid of ["", "0", "10min", "2147483648"]) {
+    configure(undefined, invalid);
+    await assert.rejects(write(unexpectedLaunch), { code: "INVALID_CONFIGURATION", message: /ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS/ });
+  }
 });
 
 for (const [index, stage] of ["Generator", "Critic", "Reviser"].entries()) {
@@ -517,6 +593,17 @@ test("classification : un code fournisseur documenté distingue limitation et qu
       await rejected;
     }
   }
+});
+
+test("classification : crédits Codex épuisés signalés sans relance", async (t) => {
+  const codex = fakeChild(t);
+  const rejected = assert.rejects(callCodex(prompt, codex.launch, emptyCodexConfig), {
+    code: "QUOTA_EXHAUSTED", provider: "Codex", retryable: false, exitCode: 1,
+  });
+  await codex.started;
+  codex.child.stderr.write("user\nBonjour\nERROR: Your workspace is out of credits. Add credits to continue.\n");
+  codex.child.emit("close", 1);
+  await rejected;
 });
 
 test("classification : échec Codex opaque et réponse Claude malformée", async (t) => {
@@ -760,10 +847,23 @@ console.log(args.includes("--output-format") ? JSON.stringify({ result }) : resu
   assert.ok(claude.args.includes("--strict-mcp-config"));
   assert.equal(claude.cloudMcp, "false");
   assert.equal(claude.stdin, Buffer.from(prompt).toString("base64"));
+  const writableClaude = JSON.parse(await callClaude(prompt, undefined, 5000, undefined, target, "workspace-write"));
+  assert.equal(writableClaude.cwd, cwd);
+  assert.equal(writableClaude.args[writableClaude.args.indexOf("--tools") + 1], "Read,Edit,Write,Glob,Grep");
+  assert.equal(writableClaude.args[writableClaude.args.indexOf("--permission-mode") + 1], "acceptEdits");
+  assert.ok(writableClaude.args.includes("--restricted"));
+  assert.ok(writableClaude.args.includes("--strict-mcp-config"));
+  assert.equal(writableClaude.args.some((arg: string) => arg.toLowerCase().includes("bash")), false);
   const codex = JSON.parse(await callCodex(prompt, undefined, async () =>
     '[mcp_servers.fixture]\ncommand="fixture"', 5000, undefined, target));
   assert.equal(codex.cwd, cwd);
   assert.ok(codex.args.includes("read-only"));
+  assert.equal(codex.args.includes("workspace-write"), false);
+  assert.ok(codex.args.includes("--skip-git-repo-check"));
   assert.ok(codex.args.includes("mcp_servers.fixture.enabled=false"));
   assert.equal(codex.stdin, Buffer.from(prompt).toString("base64"));
+  const writableCodex = JSON.parse(await callCodex(prompt, undefined, emptyCodexConfig, 5000, undefined, target, "workspace-write"));
+  assert.equal(writableCodex.cwd, cwd);
+  assert.ok(writableCodex.args.includes("workspace-write"));
+  assert.equal(writableCodex.args.includes("danger-full-access"), false);
 });

@@ -5,6 +5,7 @@ import { throwIfCancelled, WorkflowCancelledError } from "../cancellation.js";
 import { classifyError, OrcheflowError, type LauncherTermination, type Provider } from "../errors.js";
 
 const defaultTimeoutMs = 120_000;
+const defaultClaudeWriteTimeoutMs = 600_000;
 const launcherCloseGraceMs = 2500;
 
 export interface ProcessTarget {
@@ -26,6 +27,21 @@ export class AgentTimeoutError extends OrcheflowError<"AGENT_TIMEOUT"> {
     });
     this.name = "AgentTimeoutError";
   }
+}
+
+/** Délai d'un appel : valeur explicite, variable d'écriture Claude, variable générale, puis défaut. */
+export function resolveTimeout(agent: Provider, explicitMs?: number, claudeWrite = false): number {
+  const useWriteVariable = claudeWrite && process.env.ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS !== undefined;
+  const variable = useWriteVariable ? "ORCHEFLOW_CLAUDE_WRITE_TIMEOUT_MS" : "ORCHEFLOW_AGENT_TIMEOUT_MS";
+  const raw = explicitMs ?? process.env[variable] ?? (claudeWrite ? defaultClaudeWriteTimeoutMs : defaultTimeoutMs);
+  const delay = Number(raw);
+  if (!/^\d+$/.test(String(raw)) || !Number.isInteger(delay) || delay < 1 || delay > 2_147_483_647) {
+    throw new OrcheflowError("INVALID_CONFIGURATION", {
+      provider: agent,
+      message: `${variable} doit être un entier compris entre 1 et 2147483647 ms.`,
+    });
+  }
+  return delay;
 }
 
 function stopChild(child: ChildProcessWithoutNullStreams): void {
@@ -70,16 +86,11 @@ export async function runCli(
   timeoutMs?: number,
   signal?: AbortSignal,
   target?: ProcessTarget & { args: string[] },
+  claudeWrite = false,
+  onLine?: (line: string) => void,
 ): Promise<{ code: number | null; output: string; errors: string }> {
   throwIfCancelled(signal, agent);
-  const rawTimeout = timeoutMs ?? process.env.ORCHEFLOW_AGENT_TIMEOUT_MS ?? defaultTimeoutMs;
-  const delay = Number(rawTimeout);
-  if (!/^\d+$/.test(String(rawTimeout)) || !Number.isInteger(delay) || delay < 1 || delay > 2_147_483_647) {
-    throw new OrcheflowError("INVALID_CONFIGURATION", {
-      provider: agent,
-      message: "ORCHEFLOW_AGENT_TIMEOUT_MS doit être un entier compris entre 1 et 2147483647 ms.",
-    });
-  }
+  const delay = resolveTimeout(agent, timeoutMs, claudeWrite);
 
   return new Promise((resolve, reject) => {
     let child: ChildProcessWithoutNullStreams;
@@ -90,19 +101,32 @@ export async function runCli(
         })
         : spawnProcess("cmd.exe", ["/d", "/s", "/c", command], options);
     } catch (cause) {
-      reject(classifyError(cause, { provider: agent }, "PROCESS_FAILED"));
+      const failure = classifyError(cause, { provider: agent }, "PROCESS_FAILED");
+      reject(new OrcheflowError(failure.code, {
+        provider: failure.provider ?? agent, exitCode: failure.exitCode, httpStatus: failure.httpStatus,
+        cause, launcherTermination: "not-started",
+      }));
       return;
     }
     let output = "";
     let errors = "";
     let settled = false;
+    let spawned = child.pid !== undefined;
     let closeGraceTimer: NodeJS.Timeout | undefined;
     let stopping: ((status: LauncherTermination) => OrcheflowError) | undefined;
     let abortListener: ReturnType<typeof addAbortListener> | undefined;
     const timer = setTimeout(() => fail((status) => new AgentTimeoutError(agent, delay, status)), delay);
 
-    const collectOutput = (data: string) => { output += data; };
+    // Avec onLine, les lignes sont lues à leur arrivée et output ne garde que la ligne incomplète.
+    const collectOutput = (data: string) => {
+      output += data;
+      if (!onLine || !data.includes("\n")) return;
+      const lines = output.split("\n");
+      output = lines.pop()!;
+      for (const line of lines) onLine(line);
+    };
     const collectErrors = (data: string) => { errors += data; };
+    child.once("spawn", () => { spawned = true; });
 
     function finish(): boolean {
       if (settled) {
@@ -137,6 +161,7 @@ export async function runCli(
       }
       stopping = makeError;
       // Without a PID, close may merely report that the process failed to spawn.
+      const hasStarted = spawned || child.pid !== undefined;
       if (child.pid !== undefined) {
         closeGraceTimer = setTimeout(() => finishStop("unconfirmed"), launcherCloseGraceMs);
       }
@@ -145,7 +170,7 @@ export async function runCli(
       child.stdout.destroy();
       child.stderr.destroy();
       if (child.pid === undefined) {
-        finishStop("unconfirmed");
+        finishStop(hasStarted ? "unconfirmed" : "not-started");
       }
     }
 
@@ -164,6 +189,7 @@ export async function runCli(
         return;
       }
       if (finish()) {
+        if (onLine && output) onLine(output);
         resolve({ code, output, errors });
       }
     });

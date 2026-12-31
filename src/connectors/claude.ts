@@ -1,21 +1,27 @@
 import { spawn } from "node:child_process";
 import { classifyError, isRecord, OrcheflowError } from "../errors.js";
+import { readClaudeStream, type ActivityObserver } from "./activity.js";
 import { cliCommand, runCli, type ProcessTarget } from "./run-cli.js";
+import type { AgentAccessMode } from "../dialogue.js";
 
-const args = [
-  "-p",
-  "--output-format", "json",
+const baseArgs = [
   "--safe-mode",
   "--restricted",
-  "--tools", "",
   "--strict-mcp-config",
   "--no-chrome",
   "--permission-prompts", "none",
-  "--permission-mode", "dontAsk",
   "--disable-slash-commands",
   "--no-session-persistence",
 ];
-const command = cliCommand(["claude", ...args]);
+
+export function claudeArgs(access: AgentAccessMode = "read-only", stream = false): string[] {
+  return [
+    "-p", "--output-format", ...(stream ? ["stream-json", "--verbose"] : ["json"]),
+    ...baseArgs,
+    "--tools", ...(access === "workspace-write" ? ["Read,Edit,Write,Glob,Grep"] : [""]),
+    "--permission-mode", access === "workspace-write" ? "acceptEdits" : "dontAsk",
+  ];
+}
 
 export async function callClaude(
   prompt: string,
@@ -23,7 +29,12 @@ export async function callClaude(
   timeoutMs?: number,
   signal?: AbortSignal,
   target?: ProcessTarget,
+  access: AgentAccessMode = "read-only",
+  onActivity?: ActivityObserver,
 ): Promise<string> {
+  const args = claudeArgs(access, Boolean(onActivity));
+  const stream = onActivity && readClaudeStream(onActivity, target?.cwd ?? process.cwd());
+  const command = cliCommand(["claude", ...args]);
   // cmd.exe must receive the literal empty quotes. Keep this command static.
   const { code, output, errors } = await runCli("Claude", command, prompt, {
     windowsVerbatimArguments: true,
@@ -32,12 +43,12 @@ export async function callClaude(
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
       ENABLE_CLAUDEAI_MCP_SERVERS: "false",
     },
-  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined);
+  }, spawnProcess, timeoutMs, signal, target ? { ...target, args } : undefined, access === "workspace-write", stream?.onLine);
 
   const context = { provider: "Claude", exitCode: code } as const;
   let response: unknown;
   try {
-    response = JSON.parse(output);
+    response = stream?.response ?? JSON.parse(output);
   } catch (cause) {
     if (code === 0) {
       throw new OrcheflowError("INVALID_RESPONSE", { ...context, cause, message: "Réponse JSON Claude invalide" });
