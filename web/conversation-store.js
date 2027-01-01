@@ -202,6 +202,12 @@ export function matchesSearch(query, ...texts) {
   return fold(query).split(" ").every((word) => text.includes(word));
 }
 
+/** Options qui correspondent à la recherche : d'abord celles dont le nom commence ainsi, puis celles dont le nom correspond. */
+export function searchOptions(options, query) {
+  const rank = ({ label }) => fold(label).startsWith(fold(query)) ? 0 : matchesSearch(query, label) ? 1 : 2;
+  return options.filter((option) => matchesSearch(query, option.label, option.search ?? "")).sort((a, b) => rank(a) - rank(b));
+}
+
 /** Motif de refus d'un rôle, ou undefined s'il convient. */
 export function roleProblem(config, values, id) {
   for (const [field, label] of [["name", "un nom"], ["category", "une catégorie"], ["description", "une description"], ["instructions", "des instructions"]]) {
@@ -299,11 +305,23 @@ export function createAgent(team, values, now, id) {
 }
 
 /** Ajoute les équipes prédéfinies jamais reçues. Une équipe supprimée ou modifiée n'est ni recréée ni écrasée.
- * Celle qui en remplace une ancienne (`replaces`) la met à jour sur place si elle est intacte, s'ajoute à côté si elle a été modifiée, et reste absente si elle a été supprimée. */
+ * Celle qui en remplace une ancienne (`replaces`) la met à jour sur place si elle est intacte, s'ajoute à côté si elle a été modifiée, et reste absente si elle a été supprimée.
+ * Des agents ajoutés après coup (`added`) rejoignent une fois l'équipe déjà reçue, sauf ceux dont elle a déjà le nom ou le rôle. */
 export function refreshDefaultTeams(library, defaultTeams, config, now, newId) {
   let changed = false;
-  for (const { agents, replaces, ...preset } of defaultTeams) {
-    if (library.presetIds.includes(preset.id)) continue;
+  for (const { agents, replaces, added, ...preset } of defaultTeams) {
+    const create = (team, { roleId, provider, name, instructions }, id) => createAgent(team, { name, provider, model: config.defaults.models[provider] ?? "", roleId, instructions }, now, id);
+    const known = library.presetIds.includes(preset.id);
+    if (added && !library.presetIds.includes(added.id)) {
+      library.presetIds.push(added.id);
+      changed = true;
+      const team = known && (library.teams.find(({ id }) => id === preset.id) ?? library.teams.find(({ id }) => id === replaces?.id));
+      if (team) for (const agent of agents) {
+        if (added.names.includes(agent.name) && config.roles.some(({ id }) => id === agent.roleId) &&
+          !team.agents.some((item) => item.roleId === agent.roleId || fold(item.name) === fold(agent.name))) team.agents.push(create(team, agent, newId()));
+      }
+    }
+    if (known) continue;
     library.presetIds.push(preset.id);
     changed = true;
     if (library.teams.some((team) => team.id === preset.id || fold(team.name) === fold(preset.name))) continue;
@@ -314,14 +332,14 @@ export function refreshDefaultTeams(library, defaultTeams, config, now, newId) {
     // L'identifiant reste celui que connaissent les projets et les conversations.
     const team = createTeam(preset, now, upgraded?.id ?? preset.id);
     const previous = [...upgraded?.agents ?? []];
-    for (const { roleId, provider, name, instructions } of agents) {
+    for (const preset of agents) {
+      const { roleId } = preset;
       // Un rôle que l'utilisateur a supprimé n'est pas remis dans sa bibliothèque.
-      const role = config.roles.find(({ id }) => id === roleId);
-      if (!role) continue;
+      if (!config.roles.some(({ id }) => id === roleId)) continue;
       // L'agent de même rôle garde son identifiant : une conversation peut l'avoir choisi.
       const index = previous.findIndex((agent) => agent.roleId === roleId);
       const id = index < 0 ? newId() : previous.splice(index, 1)[0].id;
-      team.agents.push(createAgent(team, { name, provider, model: config.defaults.models[provider] ?? "", roleId, instructions }, now, id));
+      team.agents.push(create(team, preset, id));
     }
     if (upgraded) library.teams[library.teams.indexOf(upgraded)] = team; else library.teams.push(team);
   }

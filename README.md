@@ -63,7 +63,7 @@ npm.cmd run ui
 ```
 
 1. Ouvrez <http://127.0.0.1:4174>.
-2. Cliquez sur **Choisir un dossier…** et sélectionnez votre projet.
+2. Cliquez sur **Choisir un dossier…** et sélectionnez votre projet. Vous pouvez coller son chemin dans la barre d’adresse de la fenêtre.
 3. Écrivez votre demande, puis cliquez sur **Envoyer**.
 4. Si la demande exige de modifier des fichiers, Orcheflow vous demande la permission. Dans un dépôt Git, vous relisez ensuite les changements avant de les appliquer. Ailleurs, les agents écrivent directement dans le dossier : faites-en une copie avant.
 

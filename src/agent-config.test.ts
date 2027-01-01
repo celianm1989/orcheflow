@@ -90,7 +90,7 @@ test("serveur : la liste des modèles Codex vient de la CLI, exige l’origine l
   assert.deepEqual(await (await app.post("/api/models/codex", {})).json(), { models: listed });
   assert.equal((await fetch(`${app.origin}/api/models/codex`, { method: "POST", headers: { origin: "https://example.invalid" } })).status, 403);
   const config = await (await fetch(`${app.origin}/api/projects`)).json() as { defaultRoles: object[]; canListModels: boolean };
-  assert.equal(config.defaultRoles.length, 24);
+  assert.equal(config.defaultRoles.length, 25);
   assert.equal(config.canListModels, true);
   const broken = await start(t, async () => { throw new Error("secret-cli-output"); });
   const failure = await broken.post("/api/models/codex", {});

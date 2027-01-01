@@ -11,7 +11,7 @@ $env:ORCHEFLOW_UI_PORT = '4173'
 npm.cmd run ui -- --demo
 ```
 
-Le projet Orcheflow est proposé par défaut. Pour choisir un dossier, cliquez sur **Choisir un dossier…** et confirmez dans le sélecteur Windows. Il est associé à la conversation indépendante active. Les conversations sauvegardent leur dossier sélectionné; les projets préconfigurés peuvent également venir de `ORCHEFLOW_PROJECTS`.
+Le projet Orcheflow est proposé par défaut. Pour choisir un dossier, cliquez sur **Choisir un dossier…** et confirmez dans la fenêtre Windows. C’est celle de l’Explorateur : vous pouvez coller un chemin dans la barre d’adresse, appuyer sur Entrée, puis cliquer sur **Sélectionner un dossier**. La même fenêtre s’ouvre depuis **Nouveau projet** et **Changer de dossier…**. Le dossier est associé à la conversation indépendante active. Les conversations sauvegardent leur dossier sélectionné; les projets préconfigurés peuvent également venir de `ORCHEFLOW_PROJECTS`.
 
 ```powershell
 $env:ORCHEFLOW_PROJECTS = (@{
@@ -62,6 +62,8 @@ Orcheflow fournit 16 équipes : Software Delivery, AI Engineering, Product Strat
 
 Huit d’entre elles remplacent les équipes de la première bibliothèque. Au chargement, une ancienne équipe intacte est mise à jour sur place : ses projets et ses conversations restent associés. Une ancienne équipe que vous avez modifiée n’est pas touchée, et la nouvelle s’ajoute à côté. Si vous aviez supprimé l’ancienne, la nouvelle n’est pas ajoutée.
 
+Quand Orcheflow complète une équipe fournie, comme Tech Team, les nouveaux agents rejoignent une fois celle que vous avez déjà, même modifiée. Un agent dont le rôle ou le nom est déjà présent n’est pas ajouté.
+
 Les livrables et les critères de réussite sont transmis aux agents comme des repères : une équipe ne produit que ce que la demande exige.
 
 ### Agents
@@ -76,7 +78,15 @@ Avant une suppression, Orcheflow indique les projets, les équipes par défaut e
 
 ### Équipes d’un projet
 
-La rubrique **Équipes** d’un projet permet d’associer une équipe existante, d’en créer une, de choisir l’équipe par défaut et de retirer une équipe sans la supprimer de la bibliothèque. Un nouveau projet reçoit l’équipe choisie dans **Général**, Software Delivery Team au départ.
+Une équipe s’assigne à un projet de trois façons :
+
+- depuis le projet : cliquez sur son nom, puis **Équipes**, et choisissez l’équipe dans **Assigner une équipe à ce projet** ;
+- depuis la bibliothèque : **⚙ Configuration › Équipes**, puis **Assigner à un projet** sur la carte de l’équipe, et cochez un ou plusieurs projets ;
+- à la création d’un projet, avec **Équipe assignée**.
+
+La première équipe assignée devient l’équipe par défaut. Une équipe ajoutée ensuite ne la remplace pas : utilisez **Utiliser par défaut**, ou ajoutez-la dans une conversation.
+
+La rubrique **Équipes** d’un projet permet aussi d’en créer une, de choisir l’équipe par défaut et de retirer une équipe sans la supprimer de la bibliothèque. Un nouveau projet reçoit l’équipe choisie dans **Général**, Software Delivery Team au départ.
 
 ### Demande à l’équipe
 
@@ -165,7 +175,7 @@ Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre quatre rubr
 
 ### Rôles
 
-Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 24 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
+Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 25 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
 
 Les profils fournis suivent tous le même plan : mission, expertises, responsabilités, informations nécessaires, méthode de travail, livrables, critères de qualité et limites. Dans la fiche d’un rôle, **Aperçu** affiche les titres, les listes, le gras et le code en ligne ; les autres marques Markdown restent en texte.
 

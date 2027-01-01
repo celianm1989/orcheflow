@@ -1,6 +1,6 @@
 import {
   agentColors, agentCopyName, agentProblem, associateTeam, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createLibrary, createTeam, defaultTeamOf, dissociateTeam, loadLibrary, migrateTeams, participantsOf,
-  refreshDefaultTeams, saveLibrary, selectedTeams, teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
+  refreshDefaultTeams, saveLibrary, searchOptions, selectedTeams, teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
   chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions, sameFolder,
   migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage,
   resolveSetting, roleLimits, roleProblem, saveConfig, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns, usageOf,
@@ -119,7 +119,7 @@ function showTeam() {
   const newTeam = teamById(library.newProjectTeamId);
   byId("team-summary").textContent = !space ? `Conversation indépendante. À l’envoi, Orcheflow créera un projet pour ce dossier, ${newTeam ? `avec l’équipe « ${newTeam.name} »` : "sans équipe"}, et y rattachera la conversation.`
     : !joined ? `Conversation indépendante. À l’envoi, elle rejoindra le projet « ${space.name} », qui utilise ce dossier, avec son équipe par défaut et ses permissions.`
-    : !teamsOf(library, space).length ? "Aucune équipe dans ce projet. Associez-en une pour lancer une demande."
+    : !teamsOf(library, space).length ? "Aucune équipe dans ce projet. Assignez-en une pour lancer une demande."
     : !selected.length ? "Aucune équipe choisie. Ajoutez-en une ci-dessous."
     : !active.length ? "Aucun agent actif dans cette sélection. Activez un agent ou ajoutez une équipe."
     : !members.length ? "Aucun participant. Cochez au moins un agent."
@@ -930,9 +930,9 @@ async function syncPermissions(space) {
 }
 
 /** Associe à un nouveau projet l'équipe choisie dans la configuration. */
-function giveFirstTeam(space) {
+function giveFirstTeam(space, teamId = library?.newProjectTeamId) {
   space.teamIds = [];
-  if (teamById(library?.newProjectTeamId)) associateTeam(space, library.newProjectTeamId);
+  if (teamById(teamId)) associateTeam(space, teamId);
 }
 
 /** Crée le projet d'un dossier. Renvoie undefined si l'enregistrement échoue. */
@@ -1116,6 +1116,14 @@ function refreshAgents() { render(); showTeam(); syncControls(); }
 const agentCount = (team) => { const active = team.agents.filter((agent) => agent.active).length; return `${active} agent(s) actif(s)${active < team.agents.length ? ` sur ${team.agents.length}` : ""}`; };
 const spaceNames = (items) => items.map((space) => `« ${space.name} »`).join(", ");
 
+/** Retire une équipe d'un projet, après confirmation des conséquences. */
+function removeTeam(space, team) {
+  const next = teamsOf(library, space).find((item) => item !== team);
+  const effect = team !== defaultTeamOf(library, space) ? "" : next ? ` L’équipe par défaut deviendra « ${next.name} ».` : " Le projet n’aura plus d’équipe.";
+  if (!window.confirm(`Retirer l’équipe « ${team.name} » du projet « ${space.name} » ?${effect} Elle reste dans la bibliothèque et dans ses autres projets. Les conversations et l’historique sont conservés ; une conversation qui n’utilisait qu’elle devra en choisir une autre.`)) return;
+  if (changeSpaces(() => dissociateTeam(space, team.id))) refreshAgents();
+}
+
 /** Équipes associées à un projet. Elles restent dans la bibliothèque commune. */
 function teamsSection(space) {
   const teams = teamsOf(library, space);
@@ -1126,12 +1134,7 @@ function teamsSection(space) {
       named(textButton("Ouvrir l’équipe", () => openTeam(team.id)), `Ouvrir l’équipe ${team.name}`),
       ...(space.archived ? [] : [
         ...(team === first ? [] : [named(textButton("Utiliser par défaut", () => update(() => { space.defaultTeamId = team.id; })), `Utiliser l’équipe ${team.name} par défaut`)]),
-        named(textButton("Retirer du projet", () => {
-          const next = teams.find((item) => item !== team);
-          const effect = team !== first ? "" : next ? ` L’équipe par défaut deviendra « ${next.name} ».` : " Le projet n’aura plus d’équipe.";
-          if (!window.confirm(`Retirer l’équipe « ${team.name} » de ce projet ?${effect} Elle reste dans la bibliothèque et dans ses autres projets. Les conversations et l’historique sont conservés ; une conversation qui n’utilisait qu’elle devra en choisir une autre.`)) return;
-          update(() => dissociateTeam(space, team.id));
-        }, "danger"), `Retirer l’équipe ${team.name} du projet`)]));
+        named(textButton("Retirer du projet", () => removeTeam(space, team), "danger"), `Retirer l’équipe ${team.name} du projet`)]));
     row.firstElementChild.firstElementChild.prepend(spaceIcon(team));
     const agents = node("ul", undefined, "team-agents");
     agents.append(...team.agents.filter((agent) => agent.active).map((agent) => { const item = node("li"); item.append(agentDot(agent), `${agent.name} · ${agent.provider} · ${roleName(agent)}`); return item; }));
@@ -1140,10 +1143,10 @@ function teamsSection(space) {
   });
   const list = node("div", undefined, "config-list"); list.append(...rows);
   const others = () => library.teams.filter((team) => !space.teamIds.includes(team.id));
-  const { host } = configPicker("space-team-picker", "Associer une équipe existante", () => teamOptions(others()), undefined, (id) => update(() => associateTeam(space, id)));
+  const { host } = configPicker("space-team-picker", "Assigner une équipe à ce projet", () => teamOptions(others()), undefined, (id) => update(() => associateTeam(space, id)));
   return homeSection("Équipes", space.archived ? undefined : textButton("＋ Nouvelle équipe", () => { openConfig("teams"); editTeam(undefined, undefined, [space.id]); }),
-    rows.length ? list : node("p", "Aucune équipe. Associez-en une pour confier du travail aux agents.", "muted"),
     ...(space.archived || !others().length ? [] : [host]),
+    rows.length ? list : node("p", "Aucune équipe. Assignez-en une pour confier du travail aux agents.", "muted"),
     node("p", "Une équipe peut servir dans plusieurs projets : la modifier vaut pour tous. Elle n’apporte aucune permission et ne transporte ni la mémoire, ni les fichiers d’un projet.", "muted"));
 }
 
@@ -1285,7 +1288,7 @@ function createPicker(host, label, getOptions, onChange) {
   }
   function choose(option) { value = option.value; close(); onChange(value); }
   function open(query = "") {
-    shown = getOptions().filter((option) => matchesSearch(query, option.label, option.search ?? ""));
+    shown = searchOptions(getOptions(), query);
     list.replaceChildren(...(shown.length ? shown.map((option, index) => {
       const item = node("div", undefined, "picker-option"); item.id = `${list.id}-${index}`;
       item.setAttribute("role", "option"); item.setAttribute("aria-selected", String(option.value === value));
@@ -1416,7 +1419,7 @@ function showTeams() {
   filter.value = teamFilter.category;
   const list = node("div", undefined, "config-list");
   const refresh = () => {
-    const found = teamOptions(library.teams.filter((team) => !teamFilter.category || team.category === teamFilter.category)).filter(({ label, search: text }) => matchesSearch(teamFilter.query, label, text));
+    const found = searchOptions(teamOptions(library.teams.filter((team) => !teamFilter.category || team.category === teamFilter.category)), teamFilter.query);
     list.replaceChildren(...(found.length ? found.map(({ value }) => teamRow(teamById(value))) : [node("p", "Aucune équipe ne correspond.", "muted")]));
   };
   search.oninput = () => { teamFilter.query = search.value; refresh(); };
@@ -1431,6 +1434,7 @@ function teamRow(team) {
   const { projects } = teamUsage(library, spaces, conversations, team.id);
   const row = configRow(team.name, team.category, team.description || team.mission,
     named(textButton("Ouvrir", () => teamSheet(team.id)), `Ouvrir l’équipe ${team.name}`),
+    named(textButton("Assigner à un projet", () => { teamSheet(team.id); const block = configContent.querySelector(".team-projects"); block.scrollIntoView({ block: "center" }); (block.querySelector("input") ?? block).focus(); }), `Assigner l’équipe ${team.name} à un projet`),
     named(textButton("Dupliquer", () => duplicateTeam(team)), `Dupliquer l’équipe ${team.name}`),
     named(textButton("Supprimer", () => deleteTeam(team), "danger"), `Supprimer l’équipe ${team.name}`));
   row.firstElementChild.firstElementChild.prepend(spaceIcon(team));
@@ -1454,6 +1458,29 @@ function changeTeam(id, now, change) {
 function sharedNotice(team) {
   const { projects } = teamUsage(library, spaces, conversations, team.id);
   return projects.length ? [node("p", `Équipe utilisée par ${projects.length} projet(s) : ${spaceNames(projects)}. Une modification vaut pour leurs prochaines exécutions ; l’exécution en cours et l’historique ne changent pas. Pour une variante, dupliquez l’équipe et associez la copie.`, "shared-notice")] : [];
+}
+
+/** Assigne l'équipe aux projets cochés, tout de suite. */
+function teamProjects(team) {
+  const block = node("fieldset", undefined, "team-projects"); block.tabIndex = -1;
+  block.append(node("legend", "Assigner à des projets"));
+  const choices = spaces.filter((space) => !space.archived);
+  block.append(...choices.map((space) => {
+    const box = node("input"); box.type = "checkbox"; box.checked = Boolean(space.teamIds?.includes(team.id));
+    box.onchange = () => {
+      configMessage();
+      if (!box.checked) removeTeam(space, team);
+      else if (changeSpaces(() => associateTeam(space, team.id))) refreshAgents();
+      const message = byId("config-message").textContent;
+      teamSheet(team.id); // Le rappel des projets concernés suit le choix.
+      configMessage(message);
+      configContent.querySelectorAll(".team-projects input")[choices.indexOf(space)]?.focus();
+    };
+    const label = node("label", undefined, "check"); label.append(box, `${space.icon ?? ""} ${space.name}`);
+    return label;
+  }));
+  block.append(node("p", choices.length ? "Le choix est enregistré tout de suite. Il n’accorde aucune permission sur les fichiers du projet." : "Aucun projet pour l’instant. Créez-en un avec le ＋ à côté de « Projets ».", "muted"));
+  return block;
 }
 
 function collectiveInstructions(team) {
@@ -1491,7 +1518,7 @@ function teamSheet(id) {
   }));
   const agentHeading = node("div", undefined, "home-heading");
   agentHeading.append(node("h3", `Agents · ${team.agents.length}`), textButton("＋ Nouvel agent", () => editAgent(team)));
-  configContent.replaceChildren(actions, heading, ...sharedNotice(team),
+  configContent.replaceChildren(actions, heading, ...sharedNotice(team), teamProjects(team),
     node("h3", "Mission collective"), node("p", team.mission),
     ...(team.deliverables ? [node("h3", "Livrables attendus"), markdownView(team.deliverables)] : []),
     ...(team.successCriteria ? [node("h3", "Critères de réussite"), markdownView(team.successCriteria)] : []),
@@ -1501,7 +1528,7 @@ function teamSheet(id) {
 }
 
 const teamIcons = ["🤝", "💻", "🧠", "🎯", "✏️", "✅", "🛡️", "🎓", "🎨", "📖", "🤖", "🚀", "🔄", "🗂️", "🧭", "🔀", "💡", "📊", "🧪", "🔧", "📚", "🛒", "🏠", "📁"];
-function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) => space.teamIds?.includes(team.id)).map(({ id }) => id) : []) {
+function editTeam(team, draft = team, projectIds = []) {
   if (!supportsTeams) return;
   configMessage();
   const values = draft ?? createTeam({}, "", "");
@@ -1517,7 +1544,7 @@ function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) 
   const preview = node("details"); const view = node("div"); preview.append(node("summary", "Aperçu"), view);
   const showPreview = () => { if (preview.open) view.replaceChildren(markdownView(instructions.lastElementChild.value)); };
   preview.ontoggle = showPreview; instructions.lastElementChild.oninput = showPreview;
-  const projects = node("fieldset", undefined, "team-projects"); projects.append(node("legend", "Projets associés"));
+  const projects = node("fieldset", undefined, "team-projects"); projects.append(node("legend", "Assigner à des projets"));
   const choices = spaces.filter((space) => !space.archived);
   projects.append(...choices.map((space) => {
     const box = node("input"); box.type = "checkbox"; box.value = space.id; box.checked = projectIds.includes(space.id);
@@ -1533,8 +1560,7 @@ function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) 
     configField("Livrables attendus (Markdown, facultatifs)", "deliverables", values.deliverables ?? "", { rows: 4, max: teamLimits.deliverables }),
     configField("Critères de réussite (facultatifs)", "successCriteria", values.successCriteria ?? "", { rows: 3, max: teamLimits.successCriteria }), instructions, preview,
     node("small", "La mission, les livrables, les critères et les instructions sont transmis à tous les agents de l’équipe, dans chacun de ses projets : n’y mettez rien de propre ou de confidentiel à un projet. Ils ne donnent aucun droit."),
-    projects, node("small", "L’association n’accorde aucune permission sur les fichiers du projet."),
-    ...(team ? [] : [node("small", draft?.agents?.length ? `${draft.agents.length} agent(s) seront copiés.` : "Vous ajouterez les agents juste après l’enregistrement.")]),
+    ...(team ? [] : [projects, node("small", "L’association n’accorde aucune permission sur les fichiers du projet."), node("small", draft?.agents?.length ? `${draft.agents.length} agent(s) seront copiés.` : "Vous ajouterez les agents juste après l’enregistrement.")]),
     formActions(textButton("Annuler", () => team ? teamSheet(team.id) : showConfigTab("teams")), submitButton("Enregistrer")));
   form.onsubmit = (event) => {
     event.preventDefault();
@@ -1546,8 +1572,8 @@ function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) 
     const saved = team ? changeTeam(id, now, (item) => Object.assign(item, next)) : changeLibrary((items) => items.teams.push(createTeam({ ...next, agents: draft?.agents ?? [] }, now, id)));
     if (!saved) return;
     const chosen = new Set([...projects.querySelectorAll("input:checked")].map((box) => box.value));
-    const moved = choices.filter((space) => chosen.has(space.id) !== Boolean(space.teamIds?.includes(id)));
-    const associated = !moved.length || changeSpaces(() => { for (const space of moved) (chosen.has(space.id) ? associateTeam : dissociateTeam)(space, id); });
+    const added = team ? [] : choices.filter((space) => chosen.has(space.id));
+    const associated = !added.length || changeSpaces(() => { for (const space of added) associateTeam(space, id); });
     refreshAgents();
     teamSheet(id);
     if (!associated) configMessage("L’équipe est enregistrée, mais ses projets n’ont pas pu être modifiés : le stockage local est plein.");
@@ -1935,6 +1961,12 @@ function editSpace(space, field) {
   spaceForm.color.value = space?.color ?? "#7fb069";
   spaceForm.memory.value = space?.memory ?? memoryTemplate;
   listFolders(spaceForm.folder, space ? (space.folderMissing ? "" : space.folder.id) : (threadToAttach?.project ?? currentFolder())?.id);
+  // À la création seulement : ensuite, la rubrique Équipes du projet en gère plusieurs.
+  byId("space-team-field").hidden = Boolean(space) || !supportsTeams;
+  if (!space && supportsTeams) {
+    spaceForm.team.replaceChildren(new Option("Aucune équipe", ""), ...teamOptions(library.teams).map(({ value, label }) => new Option(label, value)));
+    spaceForm.team.value = teamById(library.newProjectTeamId)?.id ?? "";
+  }
   byId("space-pick-folder").hidden = pickProject.hidden;
   byId("space-delete").hidden = byId("space-archive").hidden = !space;
   byId("space-archive").textContent = space?.archived ? "Restaurer" : "Archiver";
@@ -1976,7 +2008,7 @@ spaceForm.onsubmit = (event) => {
   Object.assign(space, values, { updatedAt: now });
   if (!editedSpace) {
     // Un nouveau projet est utilisable tout de suite. Sans bibliothèque, la migration lui donnera une équipe.
-    if (supportsTeams) giveFirstTeam(space);
+    if (supportsTeams) giveFirstTeam(space, spaceForm.team.value);
     spaces.push(space);
   }
   if (!saveSpacesNow()) {

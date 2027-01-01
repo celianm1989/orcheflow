@@ -29,7 +29,7 @@ Dernière mise à jour le 1er janvier 2027. Version 0.1.0.
 - `ORCHEFLOW_EXECUTION_REPORT=1` écrit un rapport JSON de fin sur stderr. Il résume l'issue, les durées locales, les étapes atteintes et les appels de connecteurs, en distinguant les relances lancées des relances seulement planifiées.
 - Le [POC web local](docs/ui.md) expose la conversation et les rôles sans dépendance de frontend. Les projets sont enregistrés via une liste locale. Les CLI sont lancées sans shell dans le projet choisi pour ce mode.
 - Orcheflow lit une sélection bornée du projet choisi et la transmet aux agents. L’épuisement des crédits Codex est signalé par `QUOTA_EXHAUSTED`.
-- Le bouton **Choisir un dossier…** utilise le sélecteur Windows et ajoute le projet à la session locale. Les rôles et modèles sont décrits dans la section « Configuration des agents ».
+- Le bouton **Choisir un dossier…** ouvre la fenêtre de l’Explorateur (barre d’adresse où coller un chemin) et ajoute le projet à la session locale. Les rôles et modèles sont décrits dans la section « Configuration des agents ».
 - Un verrou en mémoire par chemin canonique interdit deux exécutions concurrentes sur le même projet. Les projets distincts restent indépendants. Une erreur de démarrage ou une fermeture confirmée libère le verrou. Un arrêt non confirmé d’un agent autorisé à écrire conserve le verrou jusqu'au redémarrage du serveur et arrête la demande.
 ## Vérifications
 
@@ -272,3 +272,16 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 
 - 16e équipe prédéfinie : six agents polyvalents pour créer des logiciels de qualité, avec ou sans IA. D’abord nommée Semantic Chunking Team ; une équipe chargée sous ce nom et non modifiée est mise à jour sur place.
 - Vérifications : 229 tests simulés et typecheck réussis. Aucun appel LLM réel.
+
+## Assigner une équipe à un projet — 1er janvier 2027
+
+- L’action existait dans la rubrique Équipes du projet, mais se voyait mal. Elle est maintenant aussi sur chaque carte d’équipe, en haut de la fiche d’une équipe (cases à cocher, enregistrées tout de suite) et à la création d’un projet.
+- La recherche d’un choix place d’abord les noms qui commencent par le texte saisi.
+- Vérifications : 229 tests simulés et typecheck réussis ; les trois parcours, le retrait et le rechargement essayés dans un navigateur.
+
+## Tech Team complétée — 1er janvier 2027
+
+- Quatre agents de plus : Software Architect, UX/UI Designer, Code Reviewer et Release Manager. Seul le rôle Release Manager manquait : c’est le 25e rôle prédéfini. UX/UI Designer utilise le rôle UX Designer, avec des consignes qui couvrent l’interface visuelle.
+- Software Engineer n’est pas ajouté : Full Stack Engineer fait déjà ce travail.
+- Les ajouts rejoignent une fois l’équipe déjà chargée (`added` dans `src/default-teams.ts`), sans toucher au reste.
+- Vérifications : 230 tests simulés et typecheck réussis. Aucun appel LLM réel.

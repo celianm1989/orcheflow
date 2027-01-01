@@ -97,7 +97,7 @@ test("équipes prédéfinies : complètes, avec les rôles de la bibliothèque, 
   assert.deepEqual(library.teams.map(({ name }) => name), ["Software Delivery Team", "AI Engineering Team", "Product Strategy Team", "Digital Product Design Team", "Quality Engineering Team",
     "Architecture & Security Team", "Learning Experience Team", "Creative Studio Team", "Technical Documentation Team", "AI Agent Development Team", "Rapid Prototyping Team", "Software Modernization Team",
     "Full Product Delivery Team", "Technical Advisory Team", "Business Process Automation Team", "Tech Team"]);
-  assert.deepEqual(library.teams.map(({ agents }) => agents.length), [5, 5, 3, 4, 4, 4, 5, 3, 3, 4, 3, 4, 8, 3, 4, 6]);
+  assert.deepEqual(library.teams.map(({ agents }) => agents.length), [5, 5, 3, 4, 4, 4, 5, 3, 3, 4, 3, 4, 8, 3, 4, 10]);
   assert.deepEqual(names("software-delivery"), ["Product Owner", "Technical Lead", "Software Engineer", "Quality Engineer", "Technical Reviewer"]);
   for (const team of library.teams) {
     assert.equal(teamProblem(library, team, team.id), undefined, team.name);
@@ -157,6 +157,30 @@ test("équipes prédéfinies : les anciennes versions sont mises à jour, sauf s
   const before = structuredClone(library);
   assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), false);
   assert.deepEqual(library, before);
+});
+
+test("équipes prédéfinies : des agents ajoutés après coup rejoignent une fois l'équipe déjà reçue", () => {
+  const { config, newId } = setup();
+  const before = defaultTeams.map(({ added, ...team }) => ({ ...team, agents: team.agents.filter(({ name }) => !added?.names.includes(name)) }));
+  const received = () => { const library = createLibrary(); refreshDefaultTeams(library, before, config, now, newId); return library; };
+  const tech = (library) => library.teams.find(({ id }) => id === "tech-team");
+  const library = received();
+  const mine = tech(library);
+  // Une équipe modifiée garde tout ; un rôle déjà présent n'est pas doublé ; un agent supprimé ne revient pas.
+  Object.assign(mine, { name: "La mienne", updatedAt: "2027-01-02T00:00:00Z" });
+  mine.agents = mine.agents.filter(({ name }) => name !== "AI Engineer");
+  mine.agents.push(createAgent(mine, { name: "Relecteur", roleId: "code-reviewer" }, now, "r1"));
+  const kept = structuredClone(library);
+  assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), true);
+  assert.deepEqual(tech(library).agents.slice(6).map(({ name }) => name), ["Software Architect", "UX/UI Designer", "Release Manager"]);
+  tech(library).agents.length = 6;
+  assert.deepEqual(library.teams, kept.teams);
+  assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), false);
+  // Supprimée, l'équipe n'est pas recréée.
+  const without = received();
+  without.teams = without.teams.filter(({ id }) => id !== "tech-team");
+  refreshDefaultTeams(without, defaultTeams, config, now, newId);
+  assert.equal(tech(without), undefined);
 });
 
 test("associations : une équipe dans plusieurs projets, plusieurs équipes dans un projet, sans copie", () => {

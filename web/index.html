@@ -78,7 +78,7 @@
         <p id="team-summary" class="role-brief"></p>
         <div id="participants" class="participants" role="group" aria-label="Équipes et agents participant à la conversation"></div>
         <div id="team-picker" class="role" hidden></div>
-        <button id="manage-agents" type="button" class="link-button">Gérer les équipes du projet</button>
+        <button id="manage-agents" type="button" class="link-button">Assigner ou gérer les équipes du projet</button>
       </div>
       <p class="mode-label">Mode de collaboration</p>
       <p id="mode-name" class="mode-name">Équipes du projet · orchestration autonome</p>
@@ -130,6 +130,7 @@
       <label>Dossier de travail principal <select name="folder" required></select></label>
       <button id="space-pick-folder" type="button">Choisir un autre dossier…</button>
       <small>Associer un dossier ne donne aucune permission aux agents. Si vous le changez, les conversations du projet utiliseront le nouveau.</small>
+      <label id="space-team-field">Équipe assignée <select name="team"></select></label>
       <label>Instructions permanentes <textarea name="instructions" rows="6" maxlength="8000" placeholder="Rôles, objectifs, contraintes, architecture, conventions, qualité, préférences…"></textarea></label>
       <small>Transmises à chaque exécution du projet. Elles ne peuvent pas élargir les permissions des agents.</small>
       <label>Mémoire partagée <textarea name="memory" rows="9" maxlength="12000"></textarea></label>

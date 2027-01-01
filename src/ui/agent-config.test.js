@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  CONFIG_STORAGE_KEY, chooseAgentSetting, copyName, createConfig, loadConfig, matchesSearch, mergeModels, migrateRoleNames, modelProblem,
+  CONFIG_STORAGE_KEY, chooseAgentSetting, copyName, createConfig, loadConfig, matchesSearch, searchOptions, mergeModels, migrateRoleNames, modelProblem,
   parseMarkdown, providers, refreshDefaultRoles, replaceUsage, resolveAgent, resolveSetting, restoreInstructions, roleProblem, saveConfig, usageOf,
 } from "../../web/conversation-store.js";
 import { commonInstructions, modelPattern } from "../agent-role.ts";
@@ -14,11 +14,11 @@ function memoryStorage(initial = {}) {
   return { getItem(key) { return values.get(key) ?? null; }, setItem(key, value) { values.set(key, value); } };
 }
 
-test("rôles prédéfinis : les 24 rôles sont complets, distincts et valides", () => {
+test("rôles prédéfinis : les 25 rôles sont complets, distincts et valides", () => {
   assert.deepEqual(defaultRoles.map(({ name }) => name), [
     "Product Owner", "Product Manager", "Business Analyst", "UX Designer", "UI Designer", "Directeur artistique", "Tech Lead", "Architecte logiciel",
     "Développeur Frontend", "Développeur Backend", "Développeur Full Stack", "Code Reviewer", "AI Architect", "AI Engineer", "Prompt Engineer", "AI Evaluator",
-    "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Technical Writer", "Rédacteur LinkedIn", "Assistant polyvalent",
+    "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Release Manager", "Technical Writer", "Rédacteur LinkedIn", "Assistant polyvalent",
   ]);
   const config = fresh();
   for (const role of config.roles) {
@@ -31,8 +31,8 @@ test("rôles prédéfinis : les 24 rôles sont complets, distincts et valides", 
     for (const rule of commonInstructions.split("\n").filter((line) => line.startsWith("- "))) assert.ok(!role.instructions.includes(rule), `${role.name} : ${rule}`);
     assert.equal(role.createdAt, now);
   }
-  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 24);
-  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 24);
+  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 25);
+  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 25);
   for (const provider of ["Codex", "Claude"]) assert.ok(config.roles.some(({ id }) => id === config.defaults.roleIds[provider]));
 });
 
@@ -68,7 +68,7 @@ test("mise à jour : seuls les rôles prédéfinis jamais modifiés reçoivent l
 
 test("nouveau rôle prédéfini : ajouté une fois à une bibliothèque déjà enregistrée, sans toucher au reste", () => {
   const later = "2027-01-01T10:00:00Z";
-  const added = ["ai-architect", "redacteur-linkedin"];
+  const added = ["ai-architect", "release-manager", "redacteur-linkedin"];
   // Bibliothèque enregistrée avant ces rôles : elle ne sait pas encore quels rôles elle a reçus.
   const saved = () => {
     const { presetIds: _, ...config } = createConfig(structuredClone(defaultRoles.filter(({ id }) => !added.includes(id))), now);
@@ -96,7 +96,7 @@ test("nouveau rôle prédéfini : ajouté une fois à une bibliothèque déjà e
   // Un rôle personnel de même nom reste seul et intact.
   const named = saved();
   named.roles.push({ id: "x", name: "redacteur linkedin", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now },
-    { id: "y", name: "ai architect", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now });
+    { id: "y", name: "ai architect", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now }, { id: "z", name: "release manager", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now });
   const mine = structuredClone(named.roles);
   refreshDefaultRoles(named, defaultRoles, later);
   assert.deepEqual(named.roles, mine);
@@ -136,6 +136,9 @@ test("rôles : champs obligatoires, doublons, copie et recherche", () => {
   assert.equal(matchesSearch("developpement ACCESSIBLES", "Développeur Frontend", "Développement", "interfaces accessibles"), true);
   assert.equal(matchesSearch("cuisine", "Développeur Frontend"), false);
   assert.equal(matchesSearch("", "x"), true);
+  const options = ["Architecture Team", "Technical Advisory Team", "Tech Team", "Design"].map((label) => ({ label, search: label.startsWith("Archi") ? "Tech Lead" : "" }));
+  assert.deepEqual(searchOptions(options, "tech team").map(({ label }) => label), ["Tech Team", "Technical Advisory Team", "Architecture Team"]);
+  assert.deepEqual(searchOptions(options, ""), options);
 });
 
 test("héritage : conversation, puis projet, puis Orcheflow, puis fournisseur", () => {

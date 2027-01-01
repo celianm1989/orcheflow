@@ -10,6 +10,8 @@ export interface DefaultTeam {
   agents: DefaultTeamAgent[];
   /** Équipe de la première bibliothèque que celle-ci remplace, si l'utilisateur ne l'a pas modifiée. Ses rôles d'origine servent à le vérifier. */
   replaces?: { id: string; roleIds: string[] };
+  /** Agents ajoutés après coup : une équipe déjà reçue, même modifiée, les reçoit une fois, sans autre changement. */
+  added?: { id: string; names: string[] };
 }
 
 /** Principes partagés, recopiés dans chaque équipe pour rester visibles et modifiables. */
@@ -264,6 +266,7 @@ export const defaultTeams: DefaultTeam[] = [
   team({
     id: "tech-team", name: "Tech Team", localName: "Équipe technique", category: "Software Engineering", icon: "🧩", color: "#c084e8",
     replaces: { id: "semantic-chunking", roleIds: ["product-owner", "ai-architect", "ai-engineer", "developpeur-full-stack", "qa-engineer", "tech-lead"] },
+    added: { id: "tech-team-2", names: ["Software Architect", "UX/UI Designer", "Code Reviewer", "Release Manager"] },
     description: "Équipe polyvalente qui crée des logiciels de qualité, avec ou sans intelligence artificielle.",
     mission: "Créer des logiciels de qualité : utiles, fiables, testés, maintenables et prêts à être utilisés.",
     priorities: ["Livrer un logiciel qui fonctionne et dont la qualité est vérifiée, avant d’enrichir le périmètre.", "N’utiliser l’IA, et les agents qui en sont chargés, que si la demande le justifie."],
@@ -276,5 +279,9 @@ export const defaultTeams: DefaultTeam[] = [
       agent("Full Stack Engineer", "Claude", "developpeur-full-stack", "Développe l’interface, le serveur et les données, puis intègre les fonctions d’IA s’il y en a. Écris les tests avec le code et documente le lancement."),
       agent("QA Engineer", "Codex", "qa-engineer", "Conçois les tests, exploite leurs résultats et vérifie la conformité du produit à chaque critère d’acceptation, cas limites et erreurs compris."),
       agent("Technical Lead", "Codex", "tech-lead", "Fixe l’architecture générale, supervise l’intégration, résous les problèmes techniques et valide le produit final. Arbitre en faveur de la solution la plus simple et la plus maintenable."),
+      agent("Software Architect", "Codex", "architecte-logiciel", "Conçois la structure du logiciel et son cœur métier : modules, données, règles, calculs et interfaces. Sépare les règles métier de l’interface pour qu’elles soient testables, puis laisse le Technical Lead arbitrer et superviser l’intégration."),
+      agent("UX/UI Designer", "Claude", "ux-designer", "Conçois une interface intuitive et interactive : parcours, écrans, composants, styles et états vides, de chargement et d’erreur. Tu couvres aussi le design visuel. Fournis des consignes directement utilisables par le Full Stack Engineer et respecte l’accessibilité."),
+      agent("Code Reviewer", "Codex", "code-reviewer", "Vérifie la qualité et la maintenabilité du code : exactitude, lisibilité, duplication, complexité et sécurité. Laisse les tests fonctionnels au QA Engineer et signale seulement les défauts concrets."),
+      agent("Release Manager", "Claude", "release-manager", "Prépare une application exécutable et documentée : scripts, prérequis, instructions de lancement, notes de version et limites connues. Interviens en fin de réalisation et dis clairement si la livraison est prête."),
     ] }),
 ];
