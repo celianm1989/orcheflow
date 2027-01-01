@@ -160,3 +160,10 @@ test("avancement : dialogue et workflow montrent les relais, une erreur reste sa
   assert.equal(failed.progress.at(-1)?.kind, "error");
   assert.doesNotMatch(failed.body, /secret-cli-output/);
 });
+
+test("avancement : l'installation des dépendances est annoncée comme étape en cours", () => {
+  const { narrator, messages } = narrate();
+  narrator.step({ type: "check", script: "install" });
+  assert.equal(messages[0].kind, "step");
+  assert.match(messages[0].text, /installe les dépendances/);
+});

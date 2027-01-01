@@ -8,7 +8,7 @@ import type { ProductResult, ProductStatus, ProductStep } from "./product-workfl
 import { redact } from "./redact.js";
 import type { AgentRef, TeamEvent } from "./team.js";
 
-export type ProgressKind = "info" | "handoff" | "file" | "success" | "warning" | "error";
+export type ProgressKind = "info" | "step" | "handoff" | "file" | "success" | "warning" | "error";
 export interface ProgressMessage { type: "progress"; kind: ProgressKind; text: string; provider?: Provider }
 
 /** Premier appel réel d'un agent, avec la configuration qui lui est transmise. */
@@ -155,8 +155,8 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       if (!result) {
         // Chaque série de contrôles est annoncée, même après une correction.
         alreadySaid = new Set();
-        say("info", {
-          install: t("Orcheflow installe les dépendances avec npm install.", "Orcheflow is installing dependencies with npm install."),
+        say("step", {
+          install: t("Orcheflow installe les dépendances (npm install). Cela peut prendre une minute ou plus.", "Orcheflow is installing dependencies (npm install). This can take a minute or more."),
           start: t("Orcheflow démarre le produit pour vérifier qu’il répond.", "Orcheflow is starting the product to check that it responds."),
           test: t("Orcheflow lance les tests du projet.", "Orcheflow is running the project’s tests."),
           typecheck: t("Orcheflow vérifie les types.", "Orcheflow is checking types."),

@@ -432,7 +432,11 @@ let progressClock;
 function progressTitle(turn) {
   const elapsed = Math.max(0, Math.round(((turn.completedAt ? Date.parse(turn.completedAt) : Date.now()) - Date.parse(turn.startedAt)) / 1000));
   const time = elapsed < 60 ? `${elapsed} s` : `${Math.floor(elapsed / 60)} min ${elapsed % 60} s`;
-  if (turn.state === "running") return `Travail en cours, réponse finale à venir · ${time}`;
+  if (turn.state === "running") {
+    // Une commande longue, comme l'installation, est nommée dans le titre tant qu'elle dure.
+    const { kind, text } = turn.progress?.at(-1) ?? {};
+    return `${kind === "step" ? text.split(/\.(?:\s|$)/)[0] : "Travail en cours"} · réponse finale à venir · ${time}`;
+  }
   return `Déroulé de l’exécution · ${turn.progress.length} étape${turn.progress.length > 1 ? "s" : ""} · ${time}`;
 }
 
@@ -465,7 +469,7 @@ function scrollToBottom() { byId("chat-scroll").scrollTop = byId("chat-scroll").
 /** Amène le début de la réponse finale à l'écran : sa fin seule ne dirait pas que le travail est terminé. */
 function showFinal() {
   const answer = [...byId("messages").querySelectorAll(".message.final")].at(-1);
-  if (answer) byId("chat-scroll").scrollTop += answer.getBoundingClientRect().top - byId("chat-scroll").getBoundingClientRect().top - 12;
+  answer?.scrollIntoView({ block: "start" });
 }
 
 function addProgress(turn, { kind, text, provider }) {
@@ -1987,6 +1991,7 @@ async function submit(event, resumed) {
   function receive(record) {
     if (record.type === "debug") { logDebug(record, turn); return; }
     if (record.type === "progress") addProgress(turn, record);
+    if (record.type === "progress" && record.kind === "step") byId("activity-summary").textContent = record.text;
     if (record.type.startsWith("team.")) receiveTeam(record, turn);
     if (record.type === "product.status") {
       turn.productStatus = record.status;
