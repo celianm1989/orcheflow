@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ const agents = [
   { id: "a3", name: "Bob", description: "", provider: "Claude", model: "sonnet", instructions: "", role: role("Développeur") },
 ];
 const body = { projectId: "1", message: "Fais le travail", history: [], mode: "team", allowCodexWrite: false, agents, maxCalls: 6, maxCycles: 1 };
+const all = { write: true, commands: true, install: true };
 type Call = { provider: string; model?: string; access: string; prompt: string; signal?: AbortSignal };
 
 async function start(t: TestContext, reply: (call: Call) => unknown) {
@@ -33,7 +34,7 @@ async function start(t: TestContext, reply: (call: Call) => unknown) {
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const post = (path: string, data: object, signal?: AbortSignal) => fetch(`${origin}${path}`, {
     method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify(data), signal });
-  return { calls, origin, post };
+  return { calls, origin, post, root };
 }
 const records = (text: string) => text.trim().split("\n").map((line) => JSON.parse(line));
 const isAnalysis = ({ prompt }: Call) => prompt.includes("Étape : analyse de la demande.");
@@ -74,16 +75,21 @@ test("UI équipe : une configuration invalide est refusée avant tout appel", as
   for (const change of [
     { agents: [] }, { agents: undefined }, { agents: [{ ...agents[0], provider: "Autre" }] }, { agents: [agents[0], agents[0]] }, { agents: [{ ...agents[0], model: "--flag" }] },
     { agents: [{ ...agents[0], role: undefined }] }, { targetAgentId: "absent" }, { maxCalls: 13 }, { maxCycles: 4 },
-    { allowCodexWrite: true }, { allowProductWrite: true }, { allowTeamWrite: "oui" },
+    { allowCodexWrite: true }, { allowProductWrite: true }, { permissions: { write: "oui" } }, { permissions: null }, { resume: {} },
   ]) assert.equal((await post("/api/run", { ...body, ...change })).status, 400, JSON.stringify(change));
   assert.equal(calls.length, 0);
 });
 
 test("UI équipe : l'écriture exige l'autorisation et reste limitée aux missions de réalisation", async (t) => {
-  const reply = (call: Call) => isAnalysis(call) ? plan([["M1", "a2", "write"], ["M2", "a3", "review"]]) : done(call);
-  for (const allowTeamWrite of [false, true]) {
-    const { calls, post } = await start(t, reply);
-    const reader = (await post("/api/run", { ...body, allowTeamWrite })).body!.pipeThrough(new TextDecoderStream()).getReader();
+  let folder = "";
+  const reply = (call: Call) => {
+    if (call.access === "workspace-write") writeFileSync(join(folder, "app.js"), "1");
+    return isAnalysis(call) ? plan([["M1", "a2", "write"], ["M2", "a3", "review"]]) : done(call);
+  };
+  for (const write of [false, true]) {
+    const { calls, post, root } = await start(t, reply);
+    folder = root;
+    const reader = (await post("/api/run", { ...body, permissions: { write, commands: write, install: write } })).body!.pipeThrough(new TextDecoderStream()).getReader();
     let text = "";
     let answered = false;
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
@@ -93,10 +99,10 @@ test("UI équipe : l'écriture exige l'autorisation et reste limitée aux missio
       answered = true;
       const { question } = JSON.parse(line);
       // Continuer sans autorisation ne donne que des propositions.
-      assert.equal((await post("/api/answer", { questionId: question.id, answer: { values: [question.options[1]] } })).status, 200);
+      assert.equal((await post("/api/answer", { questionId: question.id, answer: { values: [question.options[2]] } })).status, 200);
     }
-    assert.equal(answered, !allowTeamWrite);
-    assert.deepEqual([...new Set(calls.filter(({ access }) => access === "workspace-write").map(({ model }) => model))], allowTeamWrite ? ["opus"] : []);
+    assert.equal(answered, !write);
+    assert.deepEqual([...new Set(calls.filter(({ access }) => access === "workspace-write").map(({ model }) => model))], write ? ["opus"] : []);
   }
 });
 
@@ -108,9 +114,9 @@ test("UI équipe : une seule écriture à la fois par dossier, et l'annulation a
     started(call);
   }));
   const controller = new AbortController();
-  const response = await post("/api/run", { ...body, allowTeamWrite: true }, controller.signal);
+  const response = await post("/api/run", { ...body, permissions: all }, controller.signal);
   const { signal } = await running;
-  assert.equal((await post("/api/run", { ...body, allowTeamWrite: true })).status, 409);
+  assert.equal((await post("/api/run", { ...body, permissions: all })).status, 409);
   const aborted = once(signal!, "abort");
   controller.abort();
   await assert.rejects(response.text());

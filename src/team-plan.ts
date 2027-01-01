@@ -23,6 +23,9 @@ const itemTypes = ["objective", "question", "feature", "quality", "constraint", 
 export type ItemType = typeof itemTypes[number];
 export type ItemStatus = "todo" | "in-progress" | "answered" | "met" | "partial" | "unmet" | "blocked" | "not-applicable";
 
+/** Avancement réel d'un élément à produire, établi par Orcheflow et non par l'agent. */
+export type ItemStage = "proposed" | "implemented" | "verified" | "blocked";
+
 /** Élément important de la demande, suivi jusqu'à la réponse finale. */
 export interface TeamItem {
   id: string;
@@ -38,7 +41,28 @@ export interface TeamItem {
   note?: string;
   /** Constaté par un agent qui n'a pas réalisé le travail. */
   verified?: boolean;
+  stage?: ItemStage;
 }
+
+/** Ce que l'utilisateur accorde pour le dossier de travail. Un rôle n'en accorde aucune. */
+export interface TeamPermissions {
+  /** Missions de réalisation : lire, créer et modifier les fichiers du dossier. */
+  write: boolean;
+  /** Orcheflow lance les scripts npm du produit (test, typecheck, build) et vérifie son démarrage. */
+  commands: boolean;
+  /** Orcheflow lance npm install, seule opération qui utilise le réseau. */
+  install: boolean;
+}
+export function parsePermissions(value: unknown): TeamPermissions | undefined {
+  if (value === undefined) return { write: false, commands: false, install: false };
+  if (!isRecord(value)) return;
+  const { write, commands, install } = value;
+  return typeof write === "boolean" && typeof commands === "boolean" && typeof install === "boolean" ? { write, commands, install } : undefined;
+}
+
+export const requestKinds = ["information", "analysis", "build", "mixed"] as const;
+/** Nature de la demande : réponse, analyse, réalisation, ou réalisation avec des explications. */
+export type RequestKind = typeof requestKinds[number];
 
 export type MissionKind = "analysis" | "write" | "review";
 export interface TeamMission {
@@ -61,6 +85,7 @@ export interface TeamPlan {
   questions: TeamQuestion[];
   /** Réponse directe de l'agent qui a analysé la demande. */
   answer?: string;
+  requestKind: RequestKind;
   /** La demande exige de créer ou de modifier des fichiers, et pas seulement une proposition. */
   needsWrite: boolean;
   reports: ItemReport[];
@@ -109,6 +134,28 @@ export function explicitQuestions(message: string): string[] {
 /** Éléments à respecter par toutes les missions, et pas seulement par celle qui les traite. */
 export const isShared = ({ type }: Pick<TeamItem, "type">): boolean =>
   ["constraint", "prohibition", "quality", "condition", "expectation", "preference", "decision"].includes(type);
+
+/** Éléments qu'une réalisation doit produire. Une déclaration d'agent ne suffit pas à les satisfaire. */
+export const isAction = ({ type }: Pick<TeamItem, "type">): boolean => ["objective", "feature", "deliverable", "acceptance"].includes(type);
+
+const buildRequest = new RegExp([
+  // Un ordre en début de phrase ou de proposition : « Explique comment on crée un projet » n'en est pas un.
+  String.raw`(?:^|[.!?;:,\n]\s*|(?<!\p{L})(?:et|puis|and|then|please|(?:peux|pourrais|pouvez|pourriez)[ -](?:tu|vous)|can you|je veux(?: que tu)?|tu peux|vous pouvez|il faut)\s+)`,
+  String.raw`(?:(?:re)?cré(?:e|er|ez|es)|développe[rz]?|réalise[rz]?|implémente[rz]?|construi(?:s|re|sez)|code[rz]?|corrige[rz]?|ajoute[rz]?|modifie[rz]?|génère|générer|create|build|develop|implement|fix|add|write|make)(?:[- ]moi)?\s+`,
+  String.raw`(?:un|une|le|la|les|l['’]|des|ce|cet|cette|ces|mon|ma|mes|a|an|the|this|these|my|some)\s*`,
+  String.raw`(?:(?!(?:plan|liste|proposition|exemple|résumé|synthèse|analyse|description|documentation|list|summary|proposal|example)(?!\p{L}))[\p{L}\p{N}.-]+\s+){0,2}`,
+  String.raw`(?:projet|application|appli|app|site|page|composant|fichier|fonctionnalité|bug|test|jeu|outil|script|serveur|api|interface|formulaire|project|website|component|file|feature|game|tool|server|form)s?(?!\p{L})`,
+].join(""), "iu");
+/** Ordre explicite de réaliser un produit. Rattrape une analyse qui le traiterait comme une simple question. */
+export const requestsBuild = (message: string): boolean => buildRequest.test(message.normalize("NFC").replace(/```[\s\S]*?(```|$)/g, " "));
+
+/** Agent à qui confier une écriture. Le rôle oriente le choix, il n'accorde aucun droit. */
+export function chooseBuilder(agents: readonly TeamAgent[]): TeamAgent | undefined {
+  return agents.find(({ role }) => /développeu|developer|full.?stack|front.?end|back.?end/i.test(role.name)) ??
+    agents.find(({ role }) => /ingénieur|engineer|tech lead|architecte/i.test(role.name) && !/qa|test/i.test(role.name)) ??
+    agents.find(({ provider }) => provider === "Claude") ??
+    agents.find(({ role }) => !/product|business|scrum|chef de projet/i.test(role.name)) ?? agents[0];
+}
 
 /** Un bloc de code autour du JSON est accepté. */
 export function parseJsonObject(raw: string): Record<string, unknown> | undefined {
@@ -212,8 +259,23 @@ export function normalizePlan(raw: string, message: string, agents: readonly Tea
       items: [id], dependsOn: [], ...(holder?.condition ? { condition: holder.condition } : {}) });
   }
 
+  const declared = requestKinds.find((kind) => kind === value?.requestKind);
+  const needsWrite = declared === "build" || declared === "mixed" || missions.some(({ kind }) => kind === "write") || requestsBuild(message);
+  if (needsWrite && !missions.some(({ kind }) => kind === "write")) {
+    // Une réalisation ne doit pas finir en simple texte parce que l'analyse a oublié la mission d'écriture.
+    const actions = items.filter(isAction).map(({ id }) => id);
+    const builds = missions.findLast(({ kind, items: held }) => kind === "analysis" && held.some((id) => actions.includes(id)));
+    if (builds) builds.kind = "write";
+    else {
+      const id = newId();
+      for (const mission of missions) if (mission.kind === "review") mission.dependsOn.push(id);
+      missions.push({ id, agentId: chooseBuilder(agents)!.id, title: "Réaliser la demande", mission: `Réalise dans les fichiers ce que l’utilisateur demande : ${message}`.slice(0, 4_000),
+      kind: "write", items: actions, dependsOn: missions.filter(({ kind }) => kind === "analysis").map(({ id }) => id) });
+    }
+  }
+  // Sans fichier produit, l'analyse ne peut pas déclarer une réalisation satisfaite.
   const reports = parseReports(value?.itemReports)
-    .filter(({ id }) => [undefined, coordinatorId].includes(byId.get(id)?.requestedAgentId));
+    .filter(({ id }) => [undefined, coordinatorId].includes(byId.get(id)?.requestedAgentId) && !(needsWrite && byId.has(id) && isAction(byId.get(id)!)));
   const reported = new Set(reports.filter(({ status }) => status !== "todo").map(({ id }) => id));
   // Une condition doit être évaluée avant les missions qui en dépendent.
   for (const mission of [...missions]) {
@@ -258,5 +320,51 @@ export function normalizePlan(raw: string, message: string, agents: readonly Tea
     const blocks = strings(item.blocks).filter((id) => missionIds.includes(id));
     questions.push({ ...question, blocks: blocks.length ? blocks : missionIds });
   }
-  return { items, missions, questions: questions.slice(0, maxQuestions), answer, needsWrite: value?.needsWrite === true || missions.some(({ kind }) => kind === "write"), reports, warnings: [...new Set(warnings)] };
+  return { items, missions, questions: questions.slice(0, maxQuestions), answer, needsWrite, reports,
+    requestKind: !needsWrite ? declared ?? "information" : declared === "mixed" || items.some(({ type }) => type === "question" || type === "explanation") ? "mixed" : "build", warnings: [...new Set(warnings)] };
+}
+
+/** État d'une exécution inachevée, conservé par le navigateur. */
+export interface TeamResume { requestKind: RequestKind; items: TeamItem[]; changedFiles: string[]; decisions: { question: string; answer: string }[] }
+
+const resumable = ["answered", "met", "not-applicable"];
+export function parseResume(value: unknown, agents: readonly TeamAgent[]): TeamResume | undefined {
+  if (!isRecord(value) || !Array.isArray(value.items) || !value.items.length || value.items.length > maxItems + 20) return;
+  const known = (id: unknown) => typeof id === "string" && agents.some((agent) => agent.id === id) ? id : undefined;
+  const items: TeamItem[] = [];
+  for (const item of value.items as unknown[]) {
+    if (!isRecord(item)) return;
+    const id = text(item.id, 20);
+    const type = itemTypes.find((candidate) => candidate === item.type);
+    const content = text(item.text, 600);
+    if (!id || !type || !content || items.some((other) => other.id === id)) return;
+    const done = resumable.includes(String(item.status));
+    const agentId = known(item.agentId);
+    const requestedAgentId = known(item.requestedAgentId);
+    items.push({ id, type, text: content, required: item.required !== false, status: done ? item.status as ItemStatus : "todo",
+      evidence: text(item.evidence, 1_000) || undefined, note: done ? undefined : text(item.note, 600) || undefined,
+      ...(done && item.verified === true ? { verified: true } : {}), ...(agentId ? { agentId } : {}), ...(requestedAgentId ? { requestedAgentId } : {}) });
+  }
+  // Des chemins relatifs, sans remontée : ils désignent le produit dans le dossier de travail.
+  const changedFiles = strings(value.changedFiles).slice(0, 500);
+  if (changedFiles.some((path) => !path || path.length > 500 || /^([\\/]|[a-z]:)|(^|[\\/])\.\.([\\/]|$)|\0/i.test(path))) return;
+  const requestKind = requestKinds.find((kind) => kind === value.requestKind);
+  if (!requestKind) return;
+  const decisions = list(value.decisions).slice(0, 10).flatMap((item) => isRecord(item) ? [{ question: text(item.question, 1_200), answer: text(item.answer, 1_200) }] : []);
+  return { requestKind, items, changedFiles, decisions };
+}
+
+/** Reprise sans nouvelle analyse : ce qui manque est confié à un agent, puis contrôlé par un autre s'il existe. */
+export function resumePlan({ items, requestKind }: TeamResume, agents: readonly TeamAgent[]): TeamPlan {
+  const needsWrite = requestKind === "build" || requestKind === "mixed";
+  const open = items.filter(({ status }) => status === "todo").map(({ id }) => id);
+  const builder = chooseBuilder(agents)!;
+  const reviewer = agents.find(({ id }) => id !== builder.id);
+  const missions: TeamMission[] = !open.length ? [] : [
+    { id: "M1", agentId: builder.id, title: "Terminer le travail", kind: needsWrite ? "write" : "analysis", items: open, dependsOn: [],
+      mission: "Reprends un travail inachevé. Pars des fichiers présents, conserve ce qui fonctionne et termine tous les éléments de items, dont la note indique ce qui manquait. Corrige aussi les échecs de checks." },
+    ...(needsWrite && reviewer ? [{ id: "M2", agentId: reviewer.id, title: "Contrôler le résultat", kind: "review" as const, items: open, dependsOn: ["M1"],
+      mission: "Contrôle que chaque élément est réellement satisfait dans les fichiers et les vérifications." }] : []),
+  ];
+  return { items, missions, questions: [], reports: [], warnings: [], requestKind, needsWrite };
 }

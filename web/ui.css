@@ -50,7 +50,7 @@ h1 { margin: 0 0 10px; font-size: clamp(30px, 4vw, 52px); font-weight: 700; lett
 .suggestions strong, .suggestions span { display: block; }
 .suggestions span { color: var(--muted); font-size: 12px; margin-top: 4px; }
 .suggestions button:hover, .new-thread:hover:not(:disabled) { background: #304033; }
-.messages { width: min(100%, 720px); margin: 0 auto; display: grid; gap: 22px; }
+.messages { width: min(100%, 720px); margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
 .message { min-width: 0; max-width: 100%; }
 .message.user { margin-left: auto; background: #2a3a2f; padding: 13px 15px; border-radius: 13px 13px 3px 13px; max-width: 90%; }
 .message p, .message details > div { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
@@ -174,7 +174,7 @@ summary { cursor: pointer; }
   .workspace-header button { display: none; }
   .workspace { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
-.clarification-history { display: grid; gap: .45rem; }
+.clarification-history { display: grid; grid-template-columns: minmax(0, 1fr); gap: .45rem; overflow-wrap: anywhere; }
 .clarification-history > strong { color: var(--accent); font-size: 12px; }
 
 .sidebar-heading { display: flex; align-items: center; justify-content: space-between; }
@@ -308,3 +308,5 @@ summary { cursor: pointer; }
 .context-bar > button:last-child { margin-left: 0; }
 .context-bar > button:nth-last-child(2) { margin-left: auto; }
 .workspace-header button { flex: 0 0 auto; }
+.resume { justify-self: start; padding: 8px 14px; border: 1px solid var(--accent); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
+.resume:disabled { opacity: .5; cursor: default; }

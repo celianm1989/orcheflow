@@ -6,7 +6,7 @@
     "start": "tsx src/index.ts",
     "ui": "tsx src/ui/start.ts",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts src/project-context.test.ts src/project-space.test.ts src/product-workflow.test.ts src/run-relay.test.ts src/dialogue.test.ts src/ui/conversation-store.test.js src/connectors/activity.test.ts src/progress.test.ts src/connection-retry.test.ts src/agent-config.test.ts src/ui/agent-config.test.js src/team.test.ts src/ui/team-config.test.js src/ui/team-server.test.ts"
+    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts src/project-context.test.ts src/project-space.test.ts src/product-workflow.test.ts src/run-relay.test.ts src/dialogue.test.ts src/ui/conversation-store.test.js src/connectors/activity.test.ts src/progress.test.ts src/connection-retry.test.ts src/agent-config.test.ts src/ui/agent-config.test.js src/team.test.ts src/ui/team-config.test.js src/ui/team-server.test.ts src/delivery.test.ts"
   },
   "repository": {
     "type": "git",

@@ -67,6 +67,7 @@
           <input id="allow-codex-write" type="checkbox">
           <span><strong id="write-consent-title">Autoriser Codex à modifier ce projet pour ce tour</strong><small id="write-consent-help">Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.</small></span>
         </label>
+        <p id="team-permissions" class="composer-note" hidden><span></span> <button id="edit-permissions" type="button" class="link-button">Modifier</button></p>
         <p class="composer-note">Orcheflow transmet aux agents la liste des fichiers du projet, ses documents de présentation et les fichiers que vous nommez. Les modifications autorisées sont limitées au dossier de travail sélectionné.</p>
       </div>
     </main>
@@ -119,7 +120,7 @@
       <div id="max-cycles-setting" hidden>
         <label class="mode-label" for="max-cycles">Cycles de correction maximum</label>
         <select id="max-cycles"><option value="0">0 · aucun cycle</option><option value="1">1 cycle</option><option value="2" selected>2 cycles</option><option value="3">3 cycles</option></select>
-        <p class="role-brief">Après une écriture autorisée, Orcheflow exécute uniquement les scripts npm déclarés test, typecheck et build, dans cet ordre. Il n’installe rien.</p>
+        <p class="role-brief">Après une écriture autorisée, Orcheflow exécute les scripts npm test, typecheck et build du projet. En mode Équipe, il peut aussi installer les dépendances et vérifier le démarrage, selon les permissions du projet.</p>
       </div>
       <section class="activity">
         <h2>Exécution</h2>

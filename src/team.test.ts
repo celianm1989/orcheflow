@@ -17,6 +17,8 @@ const victor = agent("Victor", "Claude", "Tech Lead");
 const alice = agent("Alice", "Claude", "Développeur Full Stack", { instructions: "Utilise React." });
 const sophie = agent("Sophie", "Codex", "QA Engineer");
 const team = [arthur, victor, alice, sophie];
+const none = { write: false, commands: false, install: false };
+const all = { write: true, commands: true, install: true };
 
 type Reply = object | string | Error;
 interface Call { agent: string; prompt: string; access: string; context: any }
@@ -28,7 +30,7 @@ function scenario(replies: Record<string, Reply[]>, input: Partial<TeamInput> = 
   const asked: DialogueQuestion[] = [];
   const queue = structuredClone(Object.fromEntries(Object.entries(replies).map(([name, list]) => [name, list.map((item) => item instanceof Error ? undefined : item)])));
   const run = runTeam({
-    task: input.message ?? "Fais le travail.", message: "Fais le travail.", project: "Projet", root: ".", agents: team, language: "fr", allowWrite: false, maxCalls: 8, maxCycles: 2,
+    task: input.message ?? "Fais le travail.", message: "Fais le travail.", project: "Projet", root: ".", agents: team, language: "fr", permissions: none, maxCalls: 8, maxCycles: 2,
     projectContext: { files: ["README.md"], filesTruncated: false, documents: [] }, ...input,
   }, ({ id }) => async (prompt, signal, access = "read-only") => {
     signal?.throwIfAborted();
@@ -87,7 +89,7 @@ test("équipe : transmet à chaque agent son rôle, ses consignes, les contraint
     }, "Réponse consolidée."],
     Victor: [done("Architecture locale", [["E1", "met"], ["E3", "met"]]), done("Plan de tests", [["E4", "met"]])],
     Alice: [done("Composants", [["E2", "met"], ["E3", "met"]])],
-  }, { task: "HISTORIQUE COMPLET", message: "Crée l'application sans clé API." });
+  }, { task: "HISTORIQUE COMPLET", message: "Décris l'application sans clé API." });
   const result = await run;
   assert.deepEqual(calls.map((call) => call.agent), ["Arthur", "Victor", "Alice", "Victor", "Arthur"]);
   assert.ok(!calls.some((call) => call.agent === "Sophie"));
@@ -279,7 +281,7 @@ test("écriture : seulement avec l'autorisation et pour les missions de réalisa
   const write = (call: Call) => { if (call.access === "workspace-write") writeFileSync(join(root, "app.js"), String(Math.random())); };
   let checks = 0;
   const allowed = scenario({ Arthur: [plan, "Synthèse"], Alice: [done("Créé", [["E1", "met"]])], Sophie: [done("Contrôlé", [["E1", "met"]])] },
-    { root, allowWrite: true }, { checkProject: async () => { checks++; return checkOf("passed"); } }, write);
+    { root, permissions: all }, { checkProject: async () => { checks++; return checkOf("passed"); } }, write);
   const result = await allowed.run;
   assert.deepEqual(allowed.calls.map((call) => call.access), ["read-only", "workspace-write", "read-only", "read-only"]);
   assert.deepEqual(result.changedFiles, ["app.js"]);
@@ -288,7 +290,7 @@ test("écriture : seulement avec l'autorisation et pour les missions de réalisa
   assert.equal(result.items[0].verified, true);
 
   const denied = scenario({ Arthur: [plan, "Synthèse"], Alice: [done("Proposition", [["E1", "blocked", "Écriture non autorisée"]])], Sophie: [done("Relu", [["E1", "blocked", "Rien à contrôler"]])] },
-    { root }, { askUser: async ({ options }) => ({ values: [options[1]] }), checkProject: async () => assert.fail("Aucun script sans autorisation") });
+    { root }, { askUser: async ({ options }) => ({ values: [options[2]] }), checkProject: async () => assert.fail("Aucun script sans autorisation") });
   assert.equal((await denied.run).status, "partial");
   assert.ok(denied.calls.every((call) => call.access === "read-only"));
 });
@@ -299,20 +301,20 @@ test("correction : les défauts sont regroupés, recontrôlés, et la boucle s'a
   const write = (call: Call) => { if (call.access === "workspace-write") writeFileSync(join(root, "app.js"), String(Math.random())); };
   const built = done("Fait", [["E1", "met"], ["E2", "met"]]);
   const rejected = done("Défauts", [["E1", "unmet", "Bug A"], ["E2", "unmet", "Bug B"]]);
-  const fixed = scenario({ Arthur: [plan, "Synthèse"], Alice: [built, built], Sophie: [rejected, built] }, { root, allowWrite: true }, {}, write);
+  const fixed = scenario({ Arthur: [plan, "Synthèse"], Alice: [built, built], Sophie: [rejected, built] }, { root, permissions: all }, {}, write);
   const result = await fixed.run;
   assert.deepEqual(fixed.calls.map((call) => call.agent), ["Arthur", "Alice", "Sophie", "Alice", "Sophie", "Arthur"]);
   assert.deepEqual(fixed.calls[3].context.openItems.map((entry: { evidence: string }) => entry.evidence), ["Bug A", "Bug B"]);
   assert.deepEqual([result.status, result.correctionCycles], ["succeeded", 1]);
 
-  const stuck = scenario({ Arthur: [plan, "Synthèse"], Alice: [built, built], Sophie: [rejected, rejected] }, { root, allowWrite: true, maxCalls: 12, maxCycles: 3 }, {}, write);
+  const stuck = scenario({ Arthur: [plan, "Synthèse"], Alice: [built, built], Sophie: [rejected, rejected] }, { root, permissions: all, maxCalls: 12, maxCycles: 3 }, {}, write);
   const failed = await stuck.run;
   assert.equal(failed.correctionCycles, 1);
   assert.equal(failed.status, "partial");
   assert.match(unmetPart(failed.final), /A — non satisfait : Bug A[\s\S]*éviter une boucle/);
 
   // Sans budget pour un nouveau contrôle, la correction n'est pas déclarée acquise.
-  const short = scenario({ Arthur: [plan, "Synthèse"], Alice: [built, built], Sophie: [rejected] }, { root, allowWrite: true, maxCalls: 5 }, {}, write);
+  const short = scenario({ Arthur: [plan, "Synthèse"], Alice: [built, built], Sophie: [rejected] }, { root, permissions: all, maxCalls: 5 }, {}, write);
   assert.equal(statusOf(await short.run, "E1"), "partial");
 });
 
@@ -320,10 +322,13 @@ test("écriture interrompue : jamais rejouée, et un arrêt incertain interrompt
   const root = workspace(t);
   const plan = { items: [item("E1", "feature", "A")], missions: [mission("M1", "Alice", ["E1"], { kind: "write" })] };
   const write = (call: Call) => { if (call.access === "workspace-write") writeFileSync(join(root, "app.js"), String(Math.random())); };
-  const lost = scenario({ Arthur: [plan], Alice: [new OrcheflowError("AGENT_TIMEOUT", { provider: "Claude", launcherTermination: "confirmed" })] }, { root, allowWrite: true }, {}, write);
-  await assert.rejects(lost.run, { code: "AGENT_TIMEOUT" });
+  const lost = scenario({ Arthur: [plan], Alice: [new OrcheflowError("AGENT_TIMEOUT", { provider: "Claude", launcherTermination: "confirmed" })] }, { root, permissions: all }, {}, write);
+  // Le fichier déjà écrit et l'état du travail sont conservés, pour une reprise explicite.
+  const kept = await lost.run;
+  assert.deepEqual([kept.status, kept.delivery, kept.changedFiles], ["partial", "incomplete", ["app.js"]]);
+  assert.match(kept.final, /AGENT_TIMEOUT/);
   assert.equal(lost.calls.length, 2);
-  const unsure = scenario({ Arthur: [{ ...plan, missions: [...plan.missions, mission("M2", "Sophie", ["E1"])] }], Alice: [new OrcheflowError("AGENT_TIMEOUT", { provider: "Claude", launcherTermination: "unconfirmed" })] }, { root, allowWrite: true });
+  const unsure = scenario({ Arthur: [{ ...plan, missions: [...plan.missions, mission("M2", "Sophie", ["E1"])] }], Alice: [new OrcheflowError("AGENT_TIMEOUT", { provider: "Claude", launcherTermination: "unconfirmed" })] }, { root, permissions: all });
   await assert.rejects(unsure.run, { launcherTermination: "unconfirmed" });
   assert.equal(unsure.calls.length, 2);
 });
@@ -331,7 +336,7 @@ test("écriture interrompue : jamais rejouée, et un arrêt incertain interrompt
 test("échec des scripts du projet : jamais déclaré terminé", async (t) => {
   const root = workspace(t);
   const { run } = scenario({ Arthur: [{ items: [item("E1", "feature", "A")], missions: [mission("M1", "Alice", ["E1"], { kind: "write" })] }], Alice: [done("Fait", [["E1", "met"]])] },
-    { root, allowWrite: true, maxCycles: 0 }, { checkProject: async () => checkOf("failed") }, (call) => { if (call.access === "workspace-write") writeFileSync(join(root, "a.js"), "1"); });
+    { root, permissions: all, maxCycles: 0 }, { checkProject: async () => checkOf("failed") }, (call) => { if (call.access === "workspace-write") writeFileSync(join(root, "a.js"), "1"); });
   const result = await run;
   assert.equal(result.status, "partial");
   assert.match(unmetPart(result.final), /npm run test — échec/);
@@ -357,37 +362,13 @@ test("configuration : l'équipe reçue est validée entièrement", () => {
   assert.equal(chooseCoordinator([alice, sophie]).id, "Alice");
 });
 
-test("équipe : une réalisation sans autorisation s'arrête après l'analyse, sauf si l'utilisateur veut des propositions", async () => {
-  const plan = { needsWrite: true, items: [item("E1", "feature", "Créer la page")], missions: [mission("M1", "Alice", ["E1"])] };
-  const answerWith = (index: number, asked: DialogueQuestion[]) => async (question: DialogueQuestion) => { asked.push(question); return { values: [question.options[index]] }; };
-  const first: DialogueQuestion[] = [];
-  const stopped = scenario({ Arthur: [plan] }, {}, { askUser: answerWith(0, first) });
-  const result = await stopped.run;
-  assert.deepEqual([result.status, result.calls, first.length, statusOf(result, "E1")], ["partial", 1, 1, "todo"]);
-  assert.match(result.final, /Cochez/);
-  const second: DialogueQuestion[] = [];
-  const continued = scenario({ Arthur: [plan], Alice: [done("Proposition", [["E1", "partial"]])] }, {}, { askUser: answerWith(1, second) });
-  assert.match((await continued.run).final, /Proposition/);
-  assert.ok(continued.calls.every(({ access }) => access === "read-only"));
-});
-
 test("équipe : une réalisation autorisée reçoit une mission d'écriture même si l'analyse l'oublie", async (t) => {
+  const root = workspace(t);
   const { run, calls } = scenario({
-    Arthur: [{ needsWrite: true, items: [item("E1", "question", "Quel cadre ?"), item("E2", "feature", "Créer la page")], missions: [mission("M1", "Victor", ["E1"]), mission("M2", "Alice", ["E2"], { dependsOn: ["M1"] })] }, "Synthèse"],
+    Arthur: [{ requestKind: "build", items: [item("E1", "question", "Quel cadre ?"), item("E2", "feature", "Créer la page")], missions: [mission("M1", "Victor", ["E1"]), mission("M2", "Alice", ["E2"], { dependsOn: ["M1"] })] }, "Synthèse"],
     Victor: [done("Cadre", [["E1", "answered"]])], Alice: [done("Page créée", [["E2", "met"]])],
-  }, { root: workspace(t), allowWrite: true });
+  }, { root, permissions: all }, {}, (call) => { if (call.access === "workspace-write") writeFileSync(join(root, "page.js"), "1"); });
   await run;
   assert.deepEqual(calls.map(({ agent, access }) => [agent, access]), [["Arthur", "read-only"], ["Victor", "read-only"], ["Alice", "workspace-write"], ["Arthur", "read-only"]]);
   assert.match(calls[1].prompt, /omets-le de items/);
-});
-
-test("équipe : sans dépendances installées, les scripts ne sont pas lancés et la réponse le dit", async (t) => {
-  const root = workspace(t);
-  let checked = 0;
-  const { run, calls } = scenario({ Arthur: [{ items: [item("E1", "feature", "Créer")], missions: [mission("M1", "Alice", ["E1"], { kind: "write" })] }], Alice: [done("Créé", [["E1", "met"]])] },
-    { root, allowWrite: true }, { checkProject: async () => { checked++; return checkOf("failed"); } },
-    (call) => { if (call.access === "workspace-write") writeFileSync(join(root, "package.json"), JSON.stringify({ dependencies: { next: "1" }, scripts: { build: "next build" } })); });
-  const result = await run;
-  assert.deepEqual([checked, calls.length, result.correctionCycles], [0, 2, 0]);
-  assert.match(result.final, /npm install/);
 });

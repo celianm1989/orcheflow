@@ -57,7 +57,8 @@ export function resolveTimeout(agent: Provider, explicitMs?: number, write = fal
   return delay;
 }
 
-function stopChild(child: ChildProcessWithoutNullStreams): void {
+/** Arrête un processus et, sous Windows, toute son arborescence. */
+export function stopChild(child: ChildProcessWithoutNullStreams): void {
   const isRunning = () => child.exitCode === null && child.signalCode === null;
   const killDirectly = () => {
     if (isRunning()) {

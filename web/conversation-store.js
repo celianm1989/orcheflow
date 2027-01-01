@@ -335,8 +335,24 @@ export function removeAgent(space, conversations, agentId) {
   }
 }
 
-/** Repère une demande de réalisation, pour rappeler l'autorisation d'écriture avant tout appel. L'analyse reste seule juge ensuite. */
-export const asksForFiles = (message) => /(?<!\p{L})(cré(e|er|ez|ons)|génér(e|er|ez)|modifi(e|er|ez)|ajout(e|er|ez)|implément(e|er|ez)|développ(e|er|ez)|réalis(e|er|ez)|corrig(e|er|ez)|install(e|er|ez)|supprim(e|er|ez)|create|build|implement|add|fix|write)(?!\p{L})/iu.test(message.normalize("NFC"));
+export const permissionKeys = ["write", "install", "commands"];
+const sameFolder = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+/** Permissions accordées à l'équipe d'un projet. Elles valent pour un seul dossier : en changer les retire. */
+export function permissionsFor(space, root) {
+  const granted = space?.permissions;
+  const valid = Boolean(granted?.root && root && sameFolder(granted.root, root)) && granted.write === true;
+  // Installer ou lancer des scripts n'a de sens qu'après une écriture autorisée.
+  return Object.fromEntries(permissionKeys.map((key) => [key, valid && granted[key] === true]));
+}
+
+/** Une réalisation inachevée se reprend à partir de ses éléments, sans nouvelle analyse. */
+export function canResume(turn) {
+  return turn?.mode === "team" && turn.state !== "running" && !turn.projectLockRetained && ["build", "mixed"].includes(turn.team?.requestKind) &&
+    turn.team.items.length > 0 && turn.result?.status !== "succeeded";
+}
+export function resumePayload({ team, result }) {
+  return { requestKind: team.requestKind, items: result?.items ?? team.items, changedFiles: result?.changedFiles ?? team.changedFiles ?? [], decisions: result?.decisions ?? [] };
+}
 
 /** Configuration envoyée au serveur, qui la valide à nouveau. */
 export function teamPayload(config, agents) {

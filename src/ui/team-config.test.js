@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  asksForFiles, agentCopyName, agentLimits, agentProblem, chooseParticipant, compatibleModel, createAgent, createConfig, defaultTeam, loadConversations, loadSpaces, migrateTeams,
+  agentCopyName, canResume, permissionsFor, resumePayload, agentLimits, agentProblem, chooseParticipant, compatibleModel, createAgent, createConfig, defaultTeam, loadConversations, loadSpaces, migrateTeams,
   participantsOf, removeAgent, replaceUsage, saveConversations, saveSpaces, teamPayload, usageOf,
 } from "../../web/conversation-store.js";
 import { defaultRoles } from "../default-roles.ts";
@@ -145,7 +145,19 @@ test("rôle ou modèle remplacé : les agents suivent, l'historique garde sa cop
   assert.deepEqual(thread, before);
 });
 
-test("rappel d'écriture : reconnaît une demande de réalisation, pas une question", () => {
-  for (const text of ["Crée un projet Next.js", "Tu peux créer la page ?", "Corrige le bug", "Please build an app"]) assert.equal(asksForFiles(text), true, text);
-  for (const text of ["Qu’est-ce qu’un MVP ?", "Compare les créations récentes", "Explique ce fichier"]) assert.equal(asksForFiles(text), false, text);
+test("permissions : elles valent pour un seul dossier et dépendent de l'écriture", () => {
+  const space = { permissions: { root: "C:\\Projet", write: true, install: true, commands: false } };
+  assert.deepEqual(permissionsFor(space, "c:\\projet"), { write: true, install: true, commands: false });
+  const none = { write: false, install: false, commands: false };
+  assert.deepEqual(permissionsFor(space, "C:\\Autre"), none);
+  assert.deepEqual(permissionsFor({ permissions: { root: "C:\\Projet", write: false, install: true, commands: true } }, "C:\\Projet"), none);
+  for (const empty of [undefined, {}]) assert.deepEqual(permissionsFor(empty, undefined), none);
+});
+
+test("reprise : proposée pour une réalisation inachevée, même arrêtée avant son résultat", () => {
+  const turn = { mode: "team", state: "interrupted", team: { requestKind: "build", items: [{ id: "E1", status: "todo" }], changedFiles: ["a.js"] } };
+  assert.equal(canResume(turn), true);
+  assert.deepEqual(resumePayload(turn), { requestKind: "build", items: turn.team.items, changedFiles: ["a.js"], decisions: [] });
+  for (const other of [undefined, { ...turn, state: "running" }, { ...turn, result: { status: "succeeded" } }, { ...turn, projectLockRetained: true }, { ...turn, mode: "dialogue" },
+    { ...turn, team: { ...turn.team, requestKind: "information" } }, { ...turn, team: { ...turn.team, items: [] } }]) assert.equal(canResume(other), false);
 });

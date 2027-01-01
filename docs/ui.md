@@ -74,7 +74,25 @@ Le plafond est de 6 appels par défaut. Une équipe de trois agents ou plus avec
 
 ### Écriture
 
-Sans autorisation, tous les agents sont en lecture seule et rédigent des propositions. Si la demande semble exiger des fichiers, l’interface le rappelle avant l’envoi. Si l’analyse le constate, Orcheflow demande s’il faut s’arrêter ou continuer avec des propositions. La case **Autoriser l’équipe…** vaut pour une seule demande, après confirmation. Elle couvre toutes les missions de réalisation et de correction, avec Codex comme avec Claude. Orcheflow lance ensuite les scripts npm `test`, `typecheck` et `build` déclarés. Il n’installe pas les dépendances et ne démarre pas de serveur : pour un nouveau projet, les agents créent les fichiers, puis vous lancez `npm install`. Tant que les dépendances manquent, les scripts ne sont pas exécutés et la réponse le signale.
+La rubrique **Permissions** du projet règle trois accords, tous désactivés au départ et confirmés un par un :
+
+- **Créer et modifier les fichiers** du dossier de travail ;
+- **Installer les dépendances** avec `npm install` ;
+- **Lancer les scripts et vérifier le démarrage** : `test`, `typecheck`, `build`, puis un démarrage réel de quelques instants.
+
+Ils valent pour les prochaines demandes à l’équipe, dans ce seul dossier. Changer de dossier les retire. Le rôle d’un agent n’en accorde aucun. Git, le réseau et les commandes ne sont jamais donnés aux agents : Orcheflow lance lui-même les commandes ci-dessus.
+
+Si une demande de réalisation exige une permission absente, Orcheflow pose la question pendant l’exécution. La réponse ne vaut que pour cette demande. Vous pouvez aussi choisir des propositions, sans fichier.
+
+### État du produit et reprise
+
+Pour une réalisation, un texte ne suffit pas : sans fichier créé ou modifié, un élément reste **Proposé**. Il devient **Implémenté**, puis **Vérifié** quand les commandes ont réussi et qu’un autre agent que l’auteur l’a contrôlé après la dernière modification. Un échec d’installation, de script ou de démarrage est transmis à l’agent, qui corrige dans la limite des cycles.
+
+La réponse finale porte l’un de ces titres : **Produit livré, vérifications réussies**, **Produit créé, non vérifié par une exécution**, **Réalisation inachevée** ou **Aucun fichier créé**. Orcheflow y ajoute le dossier, les prérequis, les commandes, l’adresse, les variables d’environnement et les vérifications exécutées, d’après les fichiers réels.
+
+Si le budget est épuisé, si une permission manque ou si l’exécution est interrompue, les fichiers restent en place. **Reprendre le travail** relance la demande à partir des éléments restants, sans nouvelle analyse, avec un nouveau plafond d’appels. Lancez Orcheflow depuis un terminal ordinaire. Lancé depuis une session Claude Code, il peut en hériter des permissions plus strictes : Claude refuse alors toute écriture, et un avertissement s’affiche au démarrage.
+
+L’interaction dans la page n’est pas testée automatiquement : seul son chargement l’est.
 
 ### Projets existants
 

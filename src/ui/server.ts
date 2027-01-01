@@ -17,7 +17,7 @@ import { parseSpace, selectSpace } from "../project-space.js";
 import { runAutonomousProduct, type ProductStatus } from "../product-workflow.js";
 import { createRunRelay, relayDirectory } from "../run-relay.js";
 import { runTeam } from "../team.js";
-import { parseTeam, type TeamAgent } from "../team-plan.js";
+import { parsePermissions, parseResume, parseTeam, type TeamAgent } from "../team-plan.js";
 import type { AgentActivity } from "../connectors/activity.js";
 import type { DebugEvent } from "../connectors/debug.js";
 import { createNarrator, detectLanguage, type NarratedRecord } from "../progress.js";
@@ -137,15 +137,18 @@ async function readRequest(request: IncomingMessage) {
         typeof data.maxCycles !== "number" || !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > 3) {
       throw new InvalidRequest(400, "Une équipe exige de 2 à 12 appels et de 0 à 3 cycles de correction.");
     }
-    if (data.allowCodexWrite || allowProductWrite || (data.allowTeamWrite !== undefined && typeof data.allowTeamWrite !== "boolean")) {
-      throw new InvalidRequest(400, "Une équipe n’accepte que sa propre autorisation d’écriture, explicite.");
+    const permissions = parsePermissions(data.permissions);
+    if (data.allowCodexWrite || allowProductWrite || !permissions) {
+      throw new InvalidRequest(400, "Une équipe n’accepte que les permissions du projet, explicites.");
     }
     if (data.targetAgentId !== undefined && !agents.some(({ id }) => id === data.targetAgentId)) {
       throw new InvalidRequest(400, "L’agent demandé ne participe pas à cette conversation.");
     }
-    return { ...base, mode: "team" as const, allowTeamWrite: data.allowTeamWrite === true, maxCalls: data.maxCalls, maxCycles: data.maxCycles,
-      // Une demande adressée à un agent ne sort pas de cet agent.
-      agents: data.targetAgentId === undefined ? agents : agents.filter(({ id }) => id === data.targetAgentId) };
+    // Une demande adressée à un agent ne sort pas de cet agent.
+    const members = data.targetAgentId === undefined ? agents : agents.filter(({ id }) => id === data.targetAgentId);
+    const resume = data.resume === undefined ? undefined : parseResume(data.resume, members);
+    if (data.resume !== undefined && !resume) throw new InvalidRequest(400, "L’état du travail à reprendre est invalide.");
+    return { ...base, mode: "team" as const, permissions, resume, maxCalls: data.maxCalls, maxCycles: data.maxCycles, agents: members };
   }
   if (data.mode === "autonomous") {
     if (!allowProductWrite || data.allowCodexWrite || typeof data.maxCycles !== "number" ||
@@ -303,7 +306,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         }
         if (url.pathname === "/api/projects") {
           json(response, 200, {
-            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true,
+            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true,
             projects: projects.map(({ id, name, root }) => ({ id, name, root })),
           });
           return;
@@ -342,6 +345,8 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
             try { entries = await readdir(current.directory, { withFileTypes: true }); } catch { continue; }
             for (const entry of entries) {
               // Le relais est écrit par Orcheflow : il ne compte pas parmi les fichiers modifiés.
+              // Dépendances, build et dépôt Git : des milliers de fichiers qui ne sont pas du travail livré.
+              if (entry.isDirectory() && ["node_modules", ".next", ".git"].includes(entry.name)) continue;
               if (entry.name === relayDirectory || entry.isSymbolicLink() || files.length >= 1500) continue;
               const fullPath = resolve(current.directory, entry.name);
               try {
@@ -472,7 +477,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         json(response, 409, { message: "Une sélection de dossier est en cours." });
         return;
       }
-      const needsWriteLock = input.allowCodexWrite || input.allowProductWrite || (input.mode === "team" && input.allowTeamWrite);
+      const needsWriteLock = input.allowCodexWrite || input.allowProductWrite || input.mode === "team" /* L’écriture peut être accordée en cours d’exécution. */;
       const key = projectKey(project.root, needsWriteLock);
       if (activeProjects.has(key)) {
         json(response, 409, { message: "Une exécution est déjà en cours sur ce projet." });
@@ -565,7 +570,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
           const links = new Map(input.agents.map((agent) => [agent.id, link({ [agent.provider]: agent.model }, agent)[agent.provider]]));
           const result = await runTeam({
             task, message: input.message, project: project.name, root: project.root, projectContext, projectSpace, agents: input.agents,
-            language: detectLanguage(input.message), allowWrite: input.allowTeamWrite, maxCalls: input.maxCalls, maxCycles: input.maxCycles,
+            language: detectLanguage(input.message), permissions: input.permissions, resume: input.resume, demo, maxCalls: input.maxCalls, maxCycles: input.maxCycles,
           }, (agent) => links.get(agent.id)!, { askUser, onEvent: send, signal: controller.signal, onStep: narrator.step, refreshContext });
           send({ type: "result", result, report: { status: "succeeded", durationMs: result.durationMs, totalAttempts: result.calls } });
           return;

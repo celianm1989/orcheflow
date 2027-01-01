@@ -559,6 +559,8 @@ test("UI : l’explorateur reste dans le dossier autorisé et l’orchestrateur 
   const nested = join(root, "src");
   mkdirSync(nested);
   writeFileSync(join(nested, "app.ts"), "export const app = true;\n");
+  mkdirSync(join(root, "node_modules", "next"), { recursive: true });
+  writeFileSync(join(root, "node_modules", "next", "index.js"), "");
   const project = { id: "local", name: "Projet local", root: realpathSync(root) };
   let observedRoot = "";
   const server = createUiServer([project], (selected) => {
@@ -574,6 +576,7 @@ test("UI : l’explorateur reste dans le dossier autorisé et l’orchestrateur 
   assert.ok(listing.entries.some((entry: { name: string }) => entry.name === "src"));
   const snapshot = await (await fetch(`${origin}/api/files/snapshot?projectId=local&path=`)).json() as { files: Array<{ path: string }> };
   assert.ok(snapshot.files.some((file) => file.path.endsWith("app.ts")));
+  assert.ok(!snapshot.files.some((file) => file.path.includes("node_modules")));
   const restored = await fetch(`${origin}/api/projects/register`, {
     method: "POST", headers: { "content-type": "application/json", origin }, body: JSON.stringify({ root }),
   });

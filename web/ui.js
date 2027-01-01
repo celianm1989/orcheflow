@@ -1,5 +1,5 @@
 import {
-  asksForFiles, agentColors, agentCopyName, agentProblem, chooseParticipant, compatibleModel, createAgent, defaultTeam, migrateTeams, participantsOf, removeAgent, teamPayload,
+  agentColors, agentCopyName, agentProblem, chooseParticipant, compatibleModel, createAgent, defaultTeam, migrateTeams, participantsOf, removeAgent, teamPayload, canResume, permissionKeys, permissionsFor, resumePayload,
   chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions,
   migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage, resolveAgent,
   resolveSetting, roleLimits, roleProblem, saveConfig, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns, usageOf,
@@ -32,6 +32,7 @@ let config; // Absent si le serveur en cours d'exécution ne connaît pas encore
 let defaultRoles = [];
 let modelPattern;
 let canListModels = false;
+let supportsPermissions = false; // Faux si le serveur en cours d'exécution ne connaît pas encore les permissions de projet.
 let supportsTeams = false; // Faux si le serveur en cours d'exécution ne connaît pas encore les équipes.
 const restartNotice = "Redémarrez le serveur Orcheflow : la version en cours d’exécution ne connaît pas encore les rôles et les modèles.";
 let activeThread;
@@ -134,16 +135,14 @@ function showStrategy() {
   byId("max-calls-setting").hidden = !autonomousDialogue && !team;
   const autonomous = strategy.value === "autonomous";
   byId("max-cycles-setting").hidden = !autonomous && !team;
-  writeConsent.closest("label").hidden = demoMode || strategy.value === "workflow";
-  byId("write-consent-title").textContent = team ? "Autoriser l’équipe à créer et modifier les fichiers de ce projet pour cette demande" : autonomous
+  writeConsent.closest("label").hidden = demoMode || team || strategy.value === "workflow";
+  byId("write-consent-title").textContent = autonomous
     ? "Autoriser Claude à créer et modifier les fichiers de ce projet"
     : "Autoriser Codex à modifier ce projet pour ce tour";
-  byId("write-consent-help").textContent = team
-    ? "Concerne les seules missions de réalisation et de correction, avec Codex comme avec Claude. Orcheflow lancera les scripts npm déclarés. Sans autorisation, les agents rédigent des propositions."
-    : autonomous
+  byId("write-consent-help").textContent = autonomous
     ? "Claude pourra modifier ce workspace pendant la réalisation et les corrections. Orcheflow lancera les scripts npm déclarés."
     : "Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.";
-  if (strategy.value === "workflow") writeConsent.checked = false;
+  if (team || strategy.value === "workflow") writeConsent.checked = false;
   showTeam();
 }
 
@@ -152,7 +151,15 @@ function showTeam() {
   const space = currentSpace();
   const team = strategy.value === "team";
   byId("addressee-field").hidden = !team;
+  byId("team-permissions").hidden = !team || !space || demoMode;
   if (!team || !space) return;
+  const granted = permissionsFor(space, (activeThread?.project ?? space.folder).root);
+  byId("edit-permissions").hidden = !supportsPermissions;
+  byId("team-permissions").firstElementChild.textContent = !supportsPermissions
+    ? "Ancien serveur Orcheflow encore en marche : l’écriture n’est pas réglable. Dans son terminal, faites Ctrl + C, relancez « npm.cmd run ui », puis rechargez cette page."
+    : granted.write
+    ? `Permissions du projet : ${permissionKeys.filter((key) => granted[key]).map((key) => permissionTexts[key][0].toLowerCase()).join(", ")}.`
+    : "Permissions du projet : lecture seule. Si votre demande exige des fichiers, Orcheflow demandera votre accord.";
   const members = participantsOf(space, activeThread);
   const active = space.agents.filter((agent) => agent.active);
   const wanted = activeThread ? activeThread.targetAgentId : addressee.value;
@@ -170,6 +177,37 @@ function showTeam() {
     label.append(box, agentDot(agent), words);
     return label;
   }));
+}
+
+const permissionTexts = {
+  write: ["Créer et modifier les fichiers", "Les agents chargés d’une réalisation lisent, créent et modifient les fichiers du dossier de travail, et de lui seul."],
+  install: ["Installer les dépendances", "Orcheflow lance npm install. C’est la seule opération qui utilise le réseau : npm télécharge les paquets choisis par les agents et exécute leurs scripts d’installation."],
+  commands: ["Lancer les scripts et vérifier le démarrage", "Orcheflow lance les scripts test, typecheck et build du projet, puis le démarre quelques instants. Ce code, écrit en partie par les agents, s’exécute avec votre compte Windows."],
+};
+function permissionsSection(space) {
+  const { root } = space.folder;
+  const rows = permissionKeys.map((key) => {
+    const [title, help] = permissionTexts[key];
+    const label = node("label", undefined, "write-consent");
+    const box = node("input"); box.type = "checkbox";
+    const granted = permissionsFor(space, root);
+    box.checked = granted[key];
+    box.disabled = space.archived || Boolean(activeRequest) || (key !== "write" && !granted.write);
+    box.onchange = () => {
+      if (box.checked && !window.confirm(`${title}, dans « ${root} », pour toutes les prochaines demandes à l’équipe de ce projet ?\n\n${help}`)) { box.checked = false; return; }
+      const previous = space.permissions;
+      space.permissions = { ...granted, root, [key]: box.checked };
+      if (!saveSpacesNow()) space.permissions = previous;
+      refreshAgents();
+    };
+    const words = node("span"); words.append(node("strong", title), node("small", help));
+    label.append(box, words);
+    return label;
+  });
+  const section = homeSection("Permissions", undefined, node("p", `Dossier concerné : ${root}`, "home-text"), ...rows,
+    node("p", "Sans permission, Orcheflow pose la question pendant l’exécution et votre réponse ne vaut que pour la demande en cours. Le rôle d’un agent n’accorde rien. Les agents n’ont jamais accès aux commandes, au réseau, à Git, ni aux fichiers situés hors du dossier. Changer de dossier retire ces permissions.", "muted"));
+  section.classList.add("permissions-section");
+  return section;
 }
 
 const roleName = (agent) => config?.roles.find((role) => role.id === agent.roleId)?.name ?? "Rôle introuvable";
@@ -196,6 +234,7 @@ function syncControls() {
   addressee.disabled = locked;
   for (const control of document.querySelectorAll("#participants input, #space-home button")) control.disabled = locked;
   byId("manage-agents").disabled = locked;
+  byId("edit-permissions").disabled = locked;
   byId("stop").hidden = !running;
   byId("new").disabled = locked || !available;
   byId("new-space").disabled = locked || !available;
@@ -393,7 +432,7 @@ let progressClock;
 function progressTitle(turn) {
   const elapsed = Math.max(0, Math.round(((turn.completedAt ? Date.parse(turn.completedAt) : Date.now()) - Date.parse(turn.startedAt)) / 1000));
   const time = elapsed < 60 ? `${elapsed} s` : `${Math.floor(elapsed / 60)} min ${elapsed % 60} s`;
-  if (turn.state === "running") return `En cours · ${time}`;
+  if (turn.state === "running") return `Travail en cours, réponse finale à venir · ${time}`;
   return `Déroulé de l’exécution · ${turn.progress.length} étape${turn.progress.length > 1 ? "s" : ""} · ${time}`;
 }
 
@@ -422,6 +461,12 @@ function nearBottom() {
 }
 
 function scrollToBottom() { byId("chat-scroll").scrollTop = byId("chat-scroll").scrollHeight; }
+
+/** Amène le début de la réponse finale à l'écran : sa fin seule ne dirait pas que le travail est terminé. */
+function showFinal() {
+  const answer = [...byId("messages").querySelectorAll(".message.final")].at(-1);
+  if (answer) byId("chat-scroll").scrollTop += answer.getBoundingClientRect().top - byId("chat-scroll").getBoundingClientRect().top - 12;
+}
 
 function addProgress(turn, { kind, text, provider }) {
   turn.progress ??= [];
@@ -555,6 +600,10 @@ const itemStatuses = {
 };
 const missionStatuses = { pending: "En attente", started: "En cours", done: "Terminée", failed: "Échec", skipped: "Non réalisée", "not-applicable": "Sans objet" };
 
+const stageLabels = { proposed: "Proposé", implemented: "Implémenté", verified: "Vérifié", blocked: "Bloqué" };
+const deliveryLabels = { none: "Aucun fichier créé", incomplete: "Réalisation inachevée", implemented: "Produit créé, non vérifié par une exécution", verified: "Produit livré, vérifications réussies" };
+const checkLabels = { passed: "réussite", failed: "échec", "timed-out": "délai dépassé", cancelled: "annulé", inconclusive: "non concluant" };
+
 function coverageBlock(turn) {
   const { items, agents } = turn.team;
   const block = node("details", undefined, "coverage");
@@ -563,7 +612,7 @@ function coverageBlock(turn) {
   list.append(...items.map((item) => {
     const line = node("li");
     line.dataset.status = item.status;
-    line.append(node("strong", itemStatuses[item.status]), ` · ${itemTypes[item.type]}${item.required ? "" : " facultative"} · ${item.text}`);
+    line.append(node("strong", item.stage && item.status !== "partial" ? stageLabels[item.stage] : itemStatuses[item.status]), ` · ${itemTypes[item.type]}${item.required ? "" : " facultative"} · ${item.text}`);
     const who = agents[item.agentId];
     const detail = [item.evidence, item.note, who && (item.verified ? `Contrôlé par ${who}.` : `Selon ${who}.`)].filter(Boolean).join(" ");
     if (detail) line.append(node("small", detail));
@@ -595,11 +644,11 @@ function teamTurn(turn) {
   if (turn.team?.items.length) parts.push(coverageBlock(turn));
   if (turn.result) {
     const answer = node("article", undefined, "message assistant final");
-    answer.append(node("span", `Orcheflow · ${turn.result.status === "partial" ? "Demande partiellement satisfaite" : "Demande traitée"}`, "message-label"), markdownView(turn.result.final));
+    answer.append(node("span", `Orcheflow · ${deliveryLabels[turn.result.delivery] ?? (turn.result.status === "partial" ? "Demande partiellement satisfaite" : "Demande traitée")}`, "message-label"), markdownView(turn.result.final));
     if (turn.result.checks.length) {
       const checks = node("details");
       checks.append(node("summary", `Vérifications du projet · ${turn.result.checks.length}`), ...turn.result.checks.map(({ script, status, output }) => {
-        const line = node("div"); line.append(node("strong", `npm run ${script} · ${status === "passed" ? "réussite" : "échec"}`), node("pre", output)); return line;
+        const line = node("div"); line.append(node("strong", `${script === "install" ? "npm install" : script === "start" ? "Démarrage" : `npm run ${script}`} · ${checkLabels[status]}`), node("pre", output)); return line;
       }));
       answer.append(checks);
     }
@@ -610,6 +659,11 @@ function teamTurn(turn) {
     parts.push(answer);
   }
   if (turn.error) parts.push(node("p", turn.error, "notice failure"));
+  if (turn === activeThread?.turns.at(-1) && canResume(turn) && strategy.value === "team" && supportsPermissions) {
+    const again = textButton("Reprendre le travail", (event) => submit(event, turn), "resume");
+    again.disabled = Boolean(activeRequest) || !participantsOf(spaceOf(activeThread), activeThread).length;
+    parts.push(again);
+  }
   if (!parts.length) parts.push(node("p", "Démarrage…", "muted"));
   return parts;
 }
@@ -628,6 +682,9 @@ function receiveTeam(record, turn) {
   const { team } = turn;
   if (record.agent) team.agents[record.agent.id] = record.agent.name;
   if (record.items) team.items = record.items;
+  if (record.requestKind) team.requestKind = record.requestKind;
+  if (record.changedFiles) team.changedFiles = record.changedFiles;
+  if (record.permissions) team.canWrite = record.permissions.write;
   if (record.type === "team.analysis") byId("activity-summary").textContent = `${record.agent.name} analyse la demande…`;
   if (record.type === "team.plan") {
     team.missions = record.missions.map((mission) => ({ ...mission, status: "pending" }));
@@ -826,6 +883,7 @@ function renderSpaceHome(space) {
   const sections = {
     conversations: ["Conversations", () => [homeSection("Conversations", undefined, ...(threads.length ? threads : [node("p", "Écrivez votre demande ci-dessous pour démarrer la première conversation.", "muted")]))]],
     ...(supportsTeams ? { agents: ["Agents", () => [agentsSection(space)]] } : {}),
+    ...(supportsPermissions ? { permissions: ["Permissions", () => [permissionsSection(space)]] } : {}),
     instructions: ["Instructions", () => [homeSection("Instructions", edit("instructions"), node("p", space.instructions || "Aucune instruction pour l’instant.", space.instructions ? "home-text" : "muted"),
       node("p", "Transmises à tous les agents du projet, à chaque exécution.", "muted"))]],
     files: ["Fichiers", () => [homeSection("Fichiers de référence", space.archived ? undefined : textButton("Ajouter", () => picker.click()), picker,
@@ -949,6 +1007,7 @@ byId("config-dialog").addEventListener("close", () => {
   if (byId("agent-dialog").open) { agentRole.set(config?.roles.some(({ id }) => id === agentRole.value) ? agentRole.value : undefined); agentModel.set(agentModel.value); showAgentRole(); }
   else if (activeSpace) refreshAgents(); else showTeam();
 });
+byId("edit-permissions").onclick = () => { const space = currentSpace(); if (!space) return; openSpace(space, "permissions"); document.querySelector(".permissions-section")?.scrollIntoView({ block: "start" }); };
 byId("manage-agents").onclick = () => { const space = currentSpace(); if (space) openSpace(space, "agents"); };
 addressee.onchange = () => {
   if (!activeThread) return;
@@ -1845,9 +1904,11 @@ function showReport(report) {
   byId("activity-summary").textContent = `${status} · ${report.durationMs} ms · ${report.totalAttempts} appel(s)`;
 }
 
-async function submit(event) {
+/** `resumed` : tour inachevé à reprendre. La demande d'origine et son suivi repartent, pas la saisie en cours. */
+async function submit(event, resumed) {
   event.preventDefault();
-  if (activeRequest || pickingProject || !currentFolder() || !input.value.trim()) return;
+  const request = resumed ? resumed.message : input.value.trim();
+  if (activeRequest || pickingProject || !currentFolder() || !request) return;
   if (!activeThread) {
     // Depuis l'accueil d'un projet, l'envoi crée la conversation.
     const draft = { text: input.value, consent: writeConsent.checked, target: addressee.value };
@@ -1866,21 +1927,15 @@ async function submit(event) {
   const members = strategy.value === "team" ? participantsOf(space, activeThread) : undefined;
   if (members && !members.length) { setNotice("Aucun agent ne participe à cette conversation. Activez ou cochez au moins un agent."); return; }
   const target = members?.find(({ id }) => id === activeThread.targetAgentId);
-  const allowTeamWrite = Boolean(members) && writeConsent.checked;
+  if (members && !supportsPermissions) { setNotice("Redémarrez le serveur Orcheflow : la version en cours d’exécution ne connaît pas encore les permissions de projet."); return; }
+  const permissions = members && permissionsFor(space, activeThread.project?.root);
   if (strategy.value === "autonomous" && !allowProductWrite) {
     setNotice("Cochez l’autorisation d’écriture pour lancer le mode Produit autonome.");
     return;
   }
-  if (members && !allowTeamWrite && !demoMode && (asksForFiles(input.value) || activeThread.turns.at(-1)?.team?.canWrite === false && activeThread.turns.at(-1).result?.status === "partial") &&
-      !window.confirm("L’équipe est en lecture seule : elle ne créera ni ne modifiera aucun fichier. L’autorisation est à recocher à chaque demande.\n\nEnvoyer quand même, pour obtenir une proposition ?")) {
-    setNotice("Demande non envoyée. Cochez « Autoriser l’équipe à créer et modifier les fichiers », puis envoyez.");
-    return;
-  }
-  if (allowCodexWrite || allowProductWrite || allowTeamWrite) {
+  if (allowCodexWrite || allowProductWrite) {
     const projectName = [activeThread.project?.root, activeThread.project?.path].filter(Boolean).join(activeThread.project?.root?.includes("\\") ? "\\" : "/") || projectSelect.selectedOptions[0]?.textContent || "le dossier sélectionné";
-    const confirmation = allowTeamWrite
-      ? `Autoriser ${target ? target.name : `les agents participants (${members.map(({ name }) => name).join(", ")})`} à créer et modifier les fichiers de « ${projectName} » pour cette demande, durant les missions de réalisation et jusqu’à ${maxCycles.value} cycle(s) de correction ? Cela vaut pour Codex comme pour Claude. Orcheflow exécutera les scripts npm test, typecheck et build déclarés dans ce projet. Il n’installe pas les dépendances et ne démarre pas de serveur.`
-      : allowProductWrite
+    const confirmation = allowProductWrite
       ? `Autoriser Claude à créer et modifier les fichiers de « ${projectName} » durant l’implémentation et jusqu’à ${maxCycles.value} cycle(s) de correction ? Orcheflow exécutera les scripts npm test, typecheck et build déclarés dans ce projet.`
       : `Autoriser le premier appel Codex à modifier les fichiers de « ${projectName} » pour cette tâche ? Les appels suivants et Claude restent en lecture seule. Les fichiers touchés seront listés dans la réponse.`;
     if (!window.confirm(confirmation)) {
@@ -1895,18 +1950,19 @@ async function submit(event) {
       ...(item.clarifications ?? []).filter((clarification) => clarification.answerText).map((clarification) => `${clarification.text} — ${clarification.answerText}`),
     ].join("\n").slice(0, 2400) },
   ]);
-  const turn = { message: input.value.trim(), mode: strategy.value === "dialogue" && dialogueMode.value === "autonomous" ? "autonomous-dialogue" : strategy.value, rounds: Number(rounds.value), maxCalls: Number(maxCalls.value), maxCycles: Number(maxCycles.value), exchanges: [] };
+  const turn = { message: request, mode: strategy.value === "dialogue" && dialogueMode.value === "autonomous" ? "autonomous-dialogue" : strategy.value, rounds: Number(rounds.value), maxCalls: Number(maxCalls.value), maxCycles: Number(maxCycles.value), exchanges: [] };
   turn.consoleEntries = [];
   if (space) turn.spaceId = space.id;
-  if (members) turn.team = { canWrite: allowTeamWrite, items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
+  if (members) turn.team = { canWrite: permissions.write, ...(resumed ? { requestKind: resumed.team.requestKind, changedFiles: resumePayload(resumed).changedFiles } : {}), items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
   if (target) turn.target = target.name;
+  if (resumed) turn.resumed = true;
   if (!activeThread.project?.id || activeThread.workspaceMissing) { setNotice("Sélectionnez un dossier de travail accessible avant d’envoyer la demande."); return; }
   turn.state = "running";
   turn.startedAt = new Date().toISOString();
   activeThread.turns.push(turn);
   if (activeThread.turns.length === 1) activeThread.title = titleFromMessage(turn.message);
   const settings = { ...(turn.mode === "dialogue" ? { rounds: turn.rounds } : turn.mode === "autonomous-dialogue" ? { maxCalls: turn.maxCalls }
-    : members ? { maxCalls: turn.maxCalls, allowTeamWrite, agents: teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}) } : getStages()) };
+    : members ? { maxCalls: turn.maxCalls, permissions, ...(resumed ? { resume: resumePayload(resumed) } : {}), agents: teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}) } : getStages()) };
   if (!members) Object.assign(settings, { roles: {}, models: {} });
   for (const provider of members ? [] : providers) {
     const { role, model } = resolveAgent(config, space?.settings, activeThread.settings, provider);
@@ -1917,7 +1973,7 @@ async function submit(event) {
   writeConsent.checked = false;
   const controller = new AbortController();
   activeRequest = controller;
-  input.value = "";
+  if (!resumed) input.value = "";
   setNotice();
   resetActivity();
   byId("activity-summary").textContent = "Démarrage…";
@@ -2050,6 +2106,7 @@ async function submit(event) {
       if (turn.projectLockRetained) byId("activity-summary").textContent = "Projet verrouillé après arrêt non confirmé · redémarrez Orcheflow.";
     }
     touchConversation();
+    if (record.type === "result") { render(); showFinal(); }
   }
 
   try {
@@ -2084,7 +2141,8 @@ async function submit(event) {
     if (turn.state === "running") turn.state = turn.result ? "completed" : controller.signal.aborted ? "interrupted" : "failed";
     turn.completedAt = new Date().toISOString();
     const before = new Map((turn.filesBefore ?? []).map((file) => [file.path, `${file.size}:${file.modifiedAt}`]));
-    const after = await folderSnapshot();
+    // Le relevé des fichiers est accessoire : son échec ne doit jamais cacher la réponse.
+    const after = await folderSnapshot().catch(() => []);
     turn.fileReferences = after.filter((file) => before.get(file.path) !== `${file.size}:${file.modifiedAt}`).map((file) => file.path);
     delete turn.filesBefore;
     if (space && turn.result) {
@@ -2100,8 +2158,9 @@ async function submit(event) {
     render();
     renderAgentConsoles();
     renderWorkspace();
+    if (turn.result) showFinal();
     await refreshFiles();
-    input.focus();
+    input.focus({ preventScroll: true });
   }
 }
 
@@ -2245,6 +2304,7 @@ try {
       if (storage) { saveConfig(storage, config); saveSpacesNow(); saveConversationsNow(); }
     }
   }
+  supportsPermissions = server.supportsPermissions === true;
   supportsTeams = server.supportsTeams === true && Boolean(config);
   if (supportsTeams && migrateTeams(config, spaces, conversations, new Date().toISOString(), newId)) {
     // Les conversations d'abord : elles notent leur ancien mode avant que le projet passe au mode Équipe.

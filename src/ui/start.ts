@@ -111,6 +111,8 @@ server.once("error", (error: NodeJS.ErrnoException) => {
     : "Le serveur Orcheflow n’a pas pu démarrer.");
   process.exitCode = 1;
 });
+// Une session Claude Code impose ses propres permissions aux processus qu'elle lance : Claude y refuserait toute écriture.
+if (!demo && process.env.CLAUDECODE) console.warn("Orcheflow est lancé depuis Claude Code : Claude ne pourra sans doute pas écrire de fichiers. Lancez-le plutôt depuis un terminal ordinaire.");
 server.listen(port, "127.0.0.1", () => {
   console.log(`Orcheflow — http://127.0.0.1:${port}/${demo ? " (démonstration)" : ""}`);
 });

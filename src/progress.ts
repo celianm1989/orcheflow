@@ -145,6 +145,8 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     }
     if (item.type === "check") {
       const name = {
+        install: t("L’installation des dépendances", "Installing dependencies"),
+        start: t("Le démarrage du produit", "Starting the product"),
         test: t("Les tests du projet", "The project’s tests"),
         typecheck: t("La vérification des types", "Type checking"),
         build: t("La construction du projet", "The project build"),
@@ -154,14 +156,22 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
         // Chaque série de contrôles est annoncée, même après une correction.
         alreadySaid = new Set();
         say("info", {
+          install: t("Orcheflow installe les dépendances avec npm install.", "Orcheflow is installing dependencies with npm install."),
+          start: t("Orcheflow démarre le produit pour vérifier qu’il répond.", "Orcheflow is starting the product to check that it responds."),
           test: t("Orcheflow lance les tests du projet.", "Orcheflow is running the project’s tests."),
           typecheck: t("Orcheflow vérifie les types.", "Orcheflow is checking types."),
           build: t("Orcheflow construit le projet.", "Orcheflow is building the project."),
         }[item.script]);
       } else if (result.status === "passed") {
         say("success", `${name}${t(" : réussite en ", ": passed in ")}${duration(result.durationMs)}.`);
+        // Sans ce rappel, un démarrage réussi se lit comme la fin du travail.
+        if (item.script === "start") say("info", t("Ce n’est pas encore terminé : la réponse finale, avec les instructions de lancement, s’affichera ici.", "Not finished yet: the final answer, with launch instructions, will appear here."));
       } else if (result.status === "failed") {
-        say("warning", `${name}${t(" : échec. Le détail est transmis à la revue.", ": failed. The details go to the review.")}`);
+        say("warning", result.environment
+          ? `${name}${t(" : échec dû au poste ou au réseau, pas au projet.", ": failed because of this computer or the network, not the project.")}`
+          : `${name}${t(" : échec. Le détail est transmis à la revue.", ": failed. The details go to the review.")}`);
+      } else if (result.status === "inconclusive") {
+        say("warning", `${name}${t(" : résultat non concluant.", ": inconclusive.")}`);
       } else if (result.status === "timed-out") {
         say("warning", `${name}${t(" : délai dépassé.", ": timed out.")}`);
       }
@@ -241,8 +251,12 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
           ...(questions ? [t(`${questions} question${questions > 1 ? "s" : ""}`, `${questions} question${questions > 1 ? "s" : ""}`)] : []),
           ...(limits ? [t(`${limits} contrainte${limits > 1 ? "s" : ""} ou condition${limits > 1 ? "s" : ""}`, `${limits} constraint${limits > 1 ? "s" : ""} or condition${limits > 1 ? "s" : ""}`)] : []),
         ].join(t(" et ", " and "));
-        say("success", t(`${label(record.agent)} : ${total} élément${total > 1 ? "s" : ""} relevé${total > 1 ? "s" : ""} dans votre demande`,
+        if (record.resumed) say("success", t(`Reprise du travail : ${total} élément${total > 1 ? "s" : ""} déjà relevé${total > 1 ? "s" : ""}, sans nouvelle analyse.`, `Resuming the work: ${total} item${total > 1 ? "s" : ""} already listed, no new analysis.`));
+        else say("success", t(`${label(record.agent)} : ${total} élément${total > 1 ? "s" : ""} relevé${total > 1 ? "s" : ""} dans votre demande`,
           `${label(record.agent)}: ${total} item${total > 1 ? "s" : ""} found in your request`) + (details ? t(`, dont ${details}.`, `, including ${details}.`) : "."), record.agent.provider);
+        const kind = { information: "", analysis: "", build: t("Demande de réalisation : des fichiers seront produits.", "Build request: files will be produced."),
+          mixed: t("Demande de réalisation, avec des questions ou des explications à fournir.", "Build request, with questions or explanations to provide.") }[record.requestKind];
+        if (kind) say("info", kind);
         const names = [...new Set(record.missions.map(({ agent }) => agent.name))].map((name) => excerpt(name, 60)).join(", ");
         if (record.missions.length) say("info", t(`${record.missions.length} mission${record.missions.length > 1 ? "s" : ""} prévue${record.missions.length > 1 ? "s" : ""}, avec ${names}.`,
           `${record.missions.length} mission${record.missions.length > 1 ? "s" : ""} planned, with ${names}.`));
@@ -254,6 +268,12 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
         if (record.status === "started") begin(agent, `${label(agent)}${t(" : ", ": ")}${excerpt(record.title)}`);
         else if (record.status === "done") say("success", `${label(agent)}${t(" : ", ": ")}${excerpt(record.summary) || t("mission terminée.", "mission finished.")}`, agent.provider);
         else say(record.status === "not-applicable" ? "info" : "warning", t(`Mission « ${excerpt(record.title, 100)} » non réalisée. ${excerpt(record.reason)}`, `Mission “${excerpt(record.title, 100)}” not carried out. ${excerpt(record.reason)}`), agent.provider);
+        return;
+      }
+      case "team.permissions": {
+        const { write, commands, install } = record.permissions;
+        const granted = [...(write ? [t("écrire dans le dossier", "write in the folder")] : []), ...(install ? [t("installer les dépendances", "install dependencies")] : []), ...(commands ? [t("lancer les scripts du projet", "run the project’s scripts")] : [])];
+        say("info", t(`Autorisé pour cette demande : ${granted.join(", ")}.`, `Allowed for this request: ${granted.join(", ")}.`));
         return;
       }
       case "team.synthesis":
@@ -352,6 +372,8 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       case "team.analysis":
       case "team.plan":
       case "team.items":
+      case "team.files":
+      case "team.permissions":
       case "team.mission":
       case "team.synthesis":
       case "team.agent-failed": team(record); return;
