@@ -1,10 +1,8 @@
-import type { AgentRole, AgentRoles } from "./agent-role.js";
+import type { AgentRole } from "./agent-role.js";
 import type { AgentActivity } from "./connectors/activity.js";
 import type { AgentRetry } from "./connection-retry.js";
-import type { DialogueEvent } from "./dialogue.js";
 import type { ErrorCode, Provider } from "./errors.js";
-import type { WorkflowEvent } from "./observability.js";
-import type { ProductResult, ProductStatus, ProductStep } from "./product-workflow.js";
+import type { CheckStep } from "./project-checks.js";
 import { redact } from "./redact.js";
 import type { AgentRef, TeamEvent } from "./team.js";
 
@@ -16,14 +14,10 @@ export interface AgentCall { type: "agent.call"; provider: Provider; role?: Agen
 
 /** Événements déjà diffusés à l'interface et utiles au récit de l'exécution. */
 export type NarratedRecord =
-  | DialogueEvent
   | TeamEvent
   | AgentRetry
   | AgentCall
   | { type: "context"; fileCount: number; filesTruncated: boolean; documents: { path: string }[] }
-  | { type: "event"; event: WorkflowEvent }
-  | { type: "product.status"; status: ProductStatus; detail?: string; provider?: Provider }
-  | { type: "product.result"; result: ProductResult }
   | { type: "result"; result?: object }
   | { type: "error"; diagnostic: { code: ErrorCode; provider?: Provider; timeoutMs?: number } };
 
@@ -51,20 +45,12 @@ function duration(ms: number): string {
 }
 
 /** Traduit les événements réels d'une exécution en messages courts. N'appelle aucun modèle. */
-export function createNarrator(language: "fr" | "en", emit: (message: ProgressMessage) => void, roles: AgentRoles = {}) {
+export function createNarrator(language: "fr" | "en", emit: (message: ProgressMessage) => void) {
   const t = (fr: string, en: string) => language === "en" ? en : fr;
-  /** « Claude, dans son rôle de Tech Lead, », ou le seul nom de l'agent sans rôle attribué. */
-  const who = (provider: Provider, role = roles[provider]?.name) => {
-    if (!role) return provider;
-    const name = excerpt(role, 60);
-    return t(`${provider}, dans son rôle ${/^[aeiouàâéèêîôû]/i.test(name) ? "d’" : "de "}${name},`, `${provider}, as ${name},`);
-  };
   let speaker: Provider | undefined;
   let alreadySaid = new Set<string>();
   let reads = 0;
-  let changed = new Map<string, "created" | "edited">();
   let filesTouched = false;
-  let stoppedEarly = false;
 
   function say(kind: ProgressKind, text: string, provider?: Provider) {
     if (!text || alreadySaid.has(text)) return;
@@ -72,22 +58,15 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     emit({ type: "progress", kind, text, ...(provider ? { provider } : {}) });
   }
 
-  /** Début d'un appel : signale le relais si l'agent change. */
-  function startCall(provider: Provider, first: string, relayed?: string) {
-    const relay = speaker !== undefined && speaker !== provider;
-    if (relay && (!relayed || roles[provider])) relayed = t(`${speaker} passe le relais. ${first}`, `${speaker} hands over. ${first}`);
-    speaker = provider;
-    alreadySaid = new Set();
-    reads = 0;
-    changed = new Map();
-    say(relay ? "handoff" : "info", relay ? relayed! : first, provider);
-  }
+  /** Un modèle est toujours annoncé avec son fournisseur, quel que soit le nom donné à l'agent. */
+  const withProvider = (name: string, provider: Provider) => name.toLowerCase().startsWith(provider.toLowerCase()) ? name : `${name} (${provider})`;
 
   /** `name` : agent d'une équipe. Sinon, le fournisseur désigne l'agent. */
   function activity(provider: Provider, item: AgentActivity, name: string = provider) {
     if (item.kind === "acting") return;
     if (item.kind === "model") {
-      say("info", t(`${name} répond avec le modèle ${item.model}.`, `${name} is answering with the model ${item.model}.`), provider);
+      const who = withProvider(name, provider);
+      say("info", t(`${who} répond avec le modèle ${item.model}.`, `${who} is answering with the model ${item.model}.`), provider);
       return;
     }
     const path = "path" in item && item.path ? excerpt(item.path, 120) : undefined;
@@ -115,9 +94,6 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     }
     filesTouched = true;
     if (!path) return;
-    if (item.kind === "created") changed.set(path, "created");
-    else if (item.kind === "deleted") changed.delete(path);
-    else if (!changed.has(path)) changed.set(path, "edited");
     const verb = {
       created: t("a créé", "created"), edited: t("a modifié", "edited"),
       written: t("a écrit", "wrote"), deleted: t("a supprimé", "deleted"),
@@ -125,28 +101,12 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     say("file", `${name} ${verb} ${path}.`, provider);
   }
 
-  function step(item: ProductStep) {
-    if (item.type === "brief") {
-      const { vision, acceptanceCriteria: { length: count }, assumptions, clarificationQuestions } = item.brief;
-      say("success", t(`Cadrage terminé, ${count} critère${count > 1 ? "s" : ""} à satisfaire. Objectif : `,
-        `Scope defined, with ${count} ${count > 1 ? "criteria" : "criterion"} to meet. Goal: `) + excerpt(vision), "Codex");
-      if (assumptions.length && !clarificationQuestions.length) {
-        say("info", t("Choix retenus : ", "Decisions made: ") + excerpt(assumptions.slice(0, 3).join(" ; ")), "Codex");
-      }
-    }
-    if (item.type === "implemented" && changed.size) {
-      const created = [...changed.values()].filter((value) => value === "created").length;
-      const edited = changed.size - created;
-      const parts = [
-        ...(created ? [t(`${created} fichier${created > 1 ? "s" : ""} créé${created > 1 ? "s" : ""}`, `${created} file${created > 1 ? "s" : ""} created`)] : []),
-        ...(edited ? [t(`${edited} fichier${edited > 1 ? "s" : ""} modifié${edited > 1 ? "s" : ""}`, `${edited} file${edited > 1 ? "s" : ""} edited`)] : []),
-      ];
-      say("success", t(`Claude a terminé cette étape : ${parts.join(", ")}.`, `Claude finished this step: ${parts.join(", ")}.`), "Claude");
-    }
+  function step(item: CheckStep) {
     if (item.type === "check") {
       const name = {
         install: t("L’installation des dépendances", "Installing dependencies"),
         start: t("Le démarrage du produit", "Starting the product"),
+        reproduction: t("Le test de reproduction", "The reproduction test"),
         test: t("Les tests du projet", "The project’s tests"),
         typecheck: t("La vérification des types", "Type checking"),
         build: t("La construction du projet", "The project build"),
@@ -157,6 +117,7 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
         alreadySaid = new Set();
         say("step", {
           install: t("Orcheflow installe les dépendances (npm install). Cela peut prendre une minute ou plus.", "Orcheflow is installing dependencies (npm install). This can take a minute or more."),
+          reproduction: t("Orcheflow lance le test qui reproduit le bug.", "Orcheflow is running the test that reproduces the bug."),
           start: t("Orcheflow démarre le produit pour vérifier qu’il répond.", "Orcheflow is starting the product to check that it responds."),
           test: t("Orcheflow lance les tests du projet.", "Orcheflow is running the project’s tests."),
           typecheck: t("Orcheflow vérifie les types.", "Orcheflow is checking types."),
@@ -180,36 +141,6 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       say("warning", t("Le projet ne déclare aucun test automatique. La revue s’appuie sur les fichiers.",
         "The project declares no automated checks. The review relies on the files."));
     }
-    if (item.type === "review") {
-      const { acceptance, blockingFindings } = item.review;
-      const met = acceptance.filter(({ status }) => status === "met").length;
-      say(met === acceptance.length && !blockingFindings.length ? "success" : "warning",
-        t(`Revue terminée : ${met} critère${met > 1 ? "s" : ""} sur ${acceptance.length} satisfait${met > 1 ? "s" : ""}.`,
-          `Review finished: ${met} of ${acceptance.length} criteria met.`), "Codex");
-      for (const finding of blockingFindings.slice(0, 3)) {
-        say("warning", t("Problème relevé : ", "Issue found: ") + excerpt(finding), "Codex");
-      }
-      if (blockingFindings.length > 3) {
-        const others = blockingFindings.length - 3;
-        say("warning", t(`${others} autre${others > 1 ? "s" : ""} problème${others > 1 ? "s" : ""} dans le rapport.`,
-          `${others} more issue${others > 1 ? "s" : ""} in the report.`), "Codex");
-      }
-    }
-    if (item.type === "correction") {
-      const cycle = t(`correction ${item.cycle} sur ${item.maxCycles} au maximum`, `fix ${item.cycle} of at most ${item.maxCycles}`);
-      startCall("Claude", t(`${who("Claude")} corrige les problèmes relevés (${cycle}).`, `${who("Claude")} is fixing the issues found (${cycle}).`),
-        t(`Codex passe le relais à Claude pour corriger les problèmes relevés (${cycle}).`,
-          `Codex hands over to Claude to fix the issues found (${cycle}).`));
-    }
-  }
-
-  function productResult({ status, review, limitations }: ProductResult) {
-    if (status === "succeeded") say("success", t("Tous les critères sont satisfaits. Le rapport final est prêt.", "All criteria are met. The final report is ready."));
-    else if (status === "failed") say("warning", t("Des problèmes restent à résoudre. Le rapport les détaille.", "Some issues remain. The report lists them."));
-    else if (!review) say("warning", t("Des précisions sont nécessaires avant de créer des fichiers. Les questions sont dans le rapport.",
-      "Some details are needed before any file is created. The questions are in the report."));
-    else if (limitations.length) say("warning", t("Aucun blocage relevé, mais certains critères demandent votre vérification.",
-      "Nothing is blocking, but some criteria need you to check them."));
   }
 
   function failure({ code, provider, timeoutMs }: { code: ErrorCode; provider?: Provider; timeoutMs?: number }) {
@@ -234,7 +165,6 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
     const begin = (agent: AgentRef, text: string) => {
       alreadySaid = new Set();
       reads = 0;
-      changed = new Map();
       say(speaker === undefined ? "info" : "handoff", text, agent.provider);
       speaker = agent.provider;
     };
@@ -255,7 +185,8 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
         else say("success", t(`${label(record.agent)} : ${total} élément${total > 1 ? "s" : ""} relevé${total > 1 ? "s" : ""} dans votre demande`,
           `${label(record.agent)}: ${total} item${total > 1 ? "s" : ""} found in your request`) + (details ? t(`, dont ${details}.`, `, including ${details}.`) : "."), record.agent.provider);
         const kind = { information: "", analysis: "", build: t("Demande de réalisation : des fichiers seront produits.", "Build request: files will be produced."),
-          mixed: t("Demande de réalisation, avec des questions ou des explications à fournir.", "Build request, with questions or explanations to provide.") }[record.requestKind];
+          mixed: t("Demande de réalisation, avec des questions ou des explications à fournir.", "Build request, with questions or explanations to provide."),
+          bugfix: t("Bug signalé : recherche de la cause, test qui le reproduit, correction, puis contrôle.", "Bug reported: finding the cause, a test that reproduces it, the fix, then a review.") }[record.requestKind];
         if (kind) say("info", kind);
         const names = [...new Set(record.missions.map(({ agent }) => agent.name))].map((name) => excerpt(name, 60)).join(", ");
         if (record.missions.length) say("info", t(`${record.missions.length} mission${record.missions.length > 1 ? "s" : ""} prévue${record.missions.length > 1 ? "s" : ""}, avec ${names}.`,
@@ -274,6 +205,25 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
         const { write, commands, install } = record.permissions;
         const granted = [...(write ? [t("écrire dans le dossier", "write in the folder")] : []), ...(install ? [t("installer les dépendances", "install dependencies")] : []), ...(commands ? [t("lancer les scripts du projet", "run the project’s scripts")] : [])];
         say("info", t(`Autorisé pour cette demande : ${granted.join(", ")}.`, `Allowed for this request: ${granted.join(", ")}.`));
+        return;
+      }
+      case "team.workspace":
+        say("info", t(`Les agents travaillent dans une copie de ${record.fileCount} fichier${record.fileCount > 1 ? "s" : ""}, avec vos modifications en cours. Votre dossier reste intact.`, `Agents work in a copy of ${record.fileCount} file${record.fileCount > 1 ? "s" : ""}, including your current changes. Your folder stays untouched.`));
+        return;
+      case "team.explore":
+        for (const { type, query, path, startLine, endLine, found } of record.results) {
+          const name = excerpt(record.agent.name, 60);
+          say("info", type === "search"
+            ? t(`${name} cherche « ${excerpt(query ?? "", 80)} »${path ? ` dans ${excerpt(path, 80)}` : ""} : ${found} ligne${found > 1 ? "s" : ""}.`, `${name} searches “${excerpt(query ?? "", 80)}”${path ? ` in ${excerpt(path, 80)}` : ""}: ${found} line${found === 1 ? "" : "s"}.`)
+            : found ? t(`${name} lit ${excerpt(path ?? "", 120)}, lignes ${startLine} à ${endLine}.`, `${name} reads ${excerpt(path ?? "", 120)}, lines ${startLine} to ${endLine}.`)
+              : t(`${name} n’a pas pu lire ${excerpt(path ?? "", 120)}.`, `${name} could not read ${excerpt(path ?? "", 120)}.`), record.agent.provider);
+        }
+        return;
+      case "team.reproduction": {
+        const { reproduced, problem, after } = record.reproduction;
+        if (after) return;
+        if (reproduced) say("success", t("Bug reproduit : le test échoue pour la raison attendue.", "Bug reproduced: the test fails for the expected reason."));
+        else say("warning", t("Bug non reproduit par ce test. ", "Bug not reproduced by this test. ") + excerpt(problem ?? ""));
         return;
       }
       case "team.synthesis":
@@ -298,22 +248,15 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
           (names ? t(`, dont ${names}${more} transmis aux agents.`, `, with ${names}${more} shared with the agents.`) : "."));
         return;
       }
-      case "turn.started": {
-        const agent = who(record.provider, record.role);
-        startCall(record.provider, speaker === undefined ? t(`${agent} analyse votre demande.`, `${agent} is analysing your request.`)
-          : record.isFinal ? t(`${agent} rédige la synthèse finale.`, `${agent} is writing the final summary.`)
-            : t(`${agent} poursuit le travail.`, `${agent} carries on.`));
-        return;
-      }
       case "agent.call":
         if (record.model) {
-          const name = record.agent?.name ?? record.provider;
+          const name = withProvider(record.agent?.name ?? record.provider, record.provider);
           say("info", t(`${name} est lancé avec le modèle ${record.model}.`, `${name} is started with the model ${record.model}.`), record.provider);
         }
         return;
       case "question":
         {
-          const name = "agentName" in record ? record.agentName : record.provider;
+          const name = record.agentName;
           say("info", t(`${name} a besoin d’une précision pour continuer.`, `${name} needs a detail from you to continue.`), record.provider);
         }
         return;
@@ -328,46 +271,8 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
           : t(`La connexion au service de ${provider} est perdue. Relance ${retry} sur ${maxRetries} dans ${wait}.`, `The connection to ${provider}’s service was lost. Retry ${retry} of ${maxRetries} in ${wait}.`), provider);
         return;
       }
-      case "dialogue.finished-early":
-        say("success", t(`Les deux agents confirment que le travail est terminé. Orcheflow s’arrête sans utiliser ${record.skippedCalls > 1 ? `les ${record.skippedCalls} appels restants` : "l’appel restant"}.`,
-          `Both agents confirm the work is done. Orcheflow stops without using the ${record.skippedCalls} remaining call${record.skippedCalls > 1 ? "s" : ""}.`));
-        return;
       case "question.answered":
         say("info", t("Votre réponse est prise en compte. Le travail reprend.", "Your answer has been taken into account. Work resumes."));
-        return;
-      case "autonomous.status":
-        if (record.status === "complete") say("success", t("Les agents déclarent tous les critères satisfaits.", "The agents report that all criteria are met."));
-        if (record.status === "limit-reached" || record.status === "no-progress") stoppedEarly = true;
-        if (record.status === "limit-reached") say("warning", t("Le nombre maximal d’appels est atteint. Voici le meilleur résultat obtenu.", "The maximum number of calls is reached. Here is the best result so far."));
-        if (record.status === "no-progress") say("warning", t("Les échanges n’avancent plus. Orcheflow arrête le dialogue.", "The exchange is no longer making progress. Orcheflow stops it."));
-        return;
-      case "event": {
-        const { event } = record;
-        if (event.type === "stage.started") {
-          const { provider } = event;
-          const action = {
-            Generator: t("prépare une première proposition", "is drafting a first proposal"),
-            Critic: t("relit la proposition et cherche ses points faibles", "is reviewing the proposal for weak points"),
-            Reviser: t("améliore la proposition à partir de la critique", "is improving the proposal based on the review"),
-          }[event.stage];
-          startCall(provider, `${who(provider)} ${action}.`, t(`${speaker} passe le relais : ${provider} ${action}.`, `${speaker} hands over: ${provider} ${action}.`));
-        }
-        if (event.type === "stage.retry_scheduled") {
-          say("warning", t(`${event.provider} est momentanément limité. Nouvelle tentative dans ${duration(event.delayMs)}.`,
-            `${event.provider} is temporarily limited. Trying again in ${duration(event.delayMs)}.`), event.provider);
-        }
-        return;
-      }
-      case "product.status":
-        if (record.status === "Cadrage du produit") {
-          startCall("Codex", t(`${who("Codex")} analyse votre demande et définit les critères de réussite.`, `${who("Codex")} is analysing your request and setting the success criteria.`));
-        } else if (record.status === "Implémentation en cours") {
-          startCall("Claude", t(`${who("Claude")} réalise le produit.`, `${who("Claude")} is building the product.`),
-            t("Codex passe le relais à Claude, qui réalise le produit.", "Codex hands over to Claude, who builds the product."));
-        } else if (record.status === "Vérification du produit" && record.provider) {
-          startCall("Codex", t(`${who("Codex")} compare le résultat aux critères.`, `${who("Codex")} is comparing the result with the criteria.`),
-            t("Claude passe le relais à Codex, qui compare le résultat aux critères.", "Claude hands over to Codex, who compares the result with the criteria."));
-        }
         return;
       case "team.analysis":
       case "team.plan":
@@ -375,12 +280,14 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       case "team.files":
       case "team.permissions":
       case "team.mission":
+      case "team.workspace":
+      case "team.explore":
+      case "team.reproduction":
       case "team.synthesis":
       case "team.agent-failed": team(record); return;
-      case "product.result": productResult(record.result); return;
       case "result":
         if (record.result && "status" in record.result && record.result.status === "partial") { say("warning", t("La réponse est prête, mais des points obligatoires ne sont pas satisfaits. Elle les signale.", "The answer is ready, but some required points are not met. It lists them.")); return; }
-        if (!stoppedEarly) say("success", t("La réponse finale est prête.", "The final answer is ready.")); return;
+        say("success", t("La réponse finale est prête.", "The final answer is ready.")); return;
       case "error": failure(record.diagnostic); return;
     }
   }

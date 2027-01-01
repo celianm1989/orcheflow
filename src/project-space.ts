@@ -1,7 +1,7 @@
 import { isRecord } from "./errors.js";
 import { isSensitiveName, mentions } from "./project-context.js";
 
-/** Contexte d'un projet Orcheflow. Le navigateur n'envoie que celui du projet de la conversation; rien n'est conservé ici. */
+/** Contexte d'un projet Orcheflow. Le navigateur n'envoie que celui du projet de la conversation ; seule une session d'équipe le conserve, pour sa reprise. */
 export interface ProjectSpace {
   name: string;
   instructions: string;

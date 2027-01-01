@@ -2,7 +2,7 @@ import { modelPattern, parseRole, providers, type AgentRole } from "./agent-role
 import { validQuestion, type DialogueQuestion } from "./dialogue.js";
 import { isRecord, type Provider } from "./errors.js";
 
-/** Agent d'un projet, tel que configuré au lancement. Le navigateur conserve l'équipe ; rien n'est gardé ici. */
+/** Agent d'un projet, tel que configuré au lancement. Le navigateur conserve l'équipe ; une session garde celle qu'elle a utilisée. */
 export interface TeamAgent {
   id: string;
   name: string;
@@ -60,11 +60,12 @@ export function parsePermissions(value: unknown): TeamPermissions | undefined {
   return typeof write === "boolean" && typeof commands === "boolean" && typeof install === "boolean" ? { write, commands, install } : undefined;
 }
 
-export const requestKinds = ["information", "analysis", "build", "mixed"] as const;
-/** Nature de la demande : réponse, analyse, réalisation, ou réalisation avec des explications. */
+export const requestKinds = ["information", "analysis", "build", "mixed", "bugfix"] as const;
+/** Nature de la demande : réponse, analyse, réalisation, réalisation avec des explications, ou correction d'un défaut signalé. */
 export type RequestKind = typeof requestKinds[number];
 
-export type MissionKind = "analysis" | "write" | "review";
+/** « reproduce » : écrire le test qui échoue à cause du bug, sans rien corriger. */
+export type MissionKind = "analysis" | "reproduce" | "write" | "review";
 export interface TeamMission {
   id: string;
   agentId: string;
@@ -186,6 +187,32 @@ export function parseTeamQuestion(value: unknown): Omit<DialogueQuestion, "id"> 
   };
 }
 
+export const investigationText = "Localise dans le code la cause du comportement signalé. Explore le projet, lis les passages concernés et suis les données jusqu’à l’origine du défaut. Cite chaque passage utile sous la forme chemin:ligne, explique la cause et indique la correction minimale. Les passages que tu lis sont transmis à l’agent qui corrige.";
+export const reproductionText = "Écris le test automatisé qui reproduit le comportement signalé. Ne corrige rien.";
+
+/** Un bug suit toujours le même parcours : cause, test qui échoue, correction, contrôle. Un seul agent peut tout faire. */
+function completeBugfix(items: TeamItem[], missions: TeamMission[], agents: readonly TeamAgent[], coordinatorId: string, newId: () => string) {
+  const actions = new Set(items.filter((item) => isAction(item) && !item.requestedAgentId).map(({ id }) => id));
+  if (!missions.some(({ kind }) => kind === "analysis")) {
+    missions.unshift({ id: newId(), agentId: coordinatorId, title: "Localiser la cause", mission: investigationText, kind: "analysis", items: [], dependsOn: [] });
+  }
+  const investigations = missions.filter(({ kind }) => kind === "analysis");
+  // Comprendre le bug ne le corrige pas : seule l'écriture rend compte du résultat.
+  for (const mission of investigations) mission.items = mission.items.filter((id) => !actions.has(id));
+  const writes = missions.filter(({ kind }) => kind === "write");
+  for (const id of actions) if (!writes.some(({ items: held }) => held.includes(id))) writes[0].items.push(id);
+  const reproduce: TeamMission = { id: newId(), agentId: writes[0].agentId, title: "Reproduire le bug par un test", mission: reproductionText, kind: "reproduce", items: [],
+    dependsOn: investigations.map(({ id }) => id) };
+  missions.splice(missions.indexOf(writes[0]), 0, reproduce);
+  for (const write of writes) write.dependsOn.push(...reproduce.dependsOn, reproduce.id);
+  const reviews = missions.filter(({ kind }) => kind === "review");
+  if (!reviews.length) {
+    const reviewer = agents.find(({ id }) => id !== writes[0].agentId) ?? agents[0];
+    missions.push({ id: newId(), agentId: reviewer.id, title: "Contrôler la correction", kind: "review", items: [...actions], dependsOn: writes.map(({ id }) => id),
+      mission: "Contrôle que la correction traite la cause, sans effet indésirable, à partir du diff et des exécutions du test avant et après." });
+  } else for (const review of reviews) review.dependsOn.push(...writes.map(({ id }) => id));
+}
+
 /**
  * Transforme la réponse de l'agent qui analyse en plan exécutable. Les règles qui comptent sont appliquées ici, pas
  * laissées au modèle : aucune question oubliée, attribution explicite respectée, élément obligatoire toujours confié.
@@ -260,7 +287,7 @@ export function normalizePlan(raw: string, message: string, agents: readonly Tea
   }
 
   const declared = requestKinds.find((kind) => kind === value?.requestKind);
-  const needsWrite = declared === "build" || declared === "mixed" || missions.some(({ kind }) => kind === "write") || requestsBuild(message);
+  const needsWrite = declared === "build" || declared === "mixed" || declared === "bugfix" || missions.some(({ kind }) => kind === "write") || requestsBuild(message);
   if (needsWrite && !missions.some(({ kind }) => kind === "write")) {
     // Une réalisation ne doit pas finir en simple texte parce que l'analyse a oublié la mission d'écriture.
     const actions = items.filter(isAction).map(({ id }) => id);
@@ -273,6 +300,7 @@ export function normalizePlan(raw: string, message: string, agents: readonly Tea
       kind: "write", items: actions, dependsOn: missions.filter(({ kind }) => kind === "analysis").map(({ id }) => id) });
     }
   }
+  if (declared === "bugfix") completeBugfix(items, missions, agents, coordinatorId, newId);
   // Sans fichier produit, l'analyse ne peut pas déclarer une réalisation satisfaite.
   const reports = parseReports(value?.itemReports)
     .filter(({ id }) => [undefined, coordinatorId].includes(byId.get(id)?.requestedAgentId) && !(needsWrite && byId.has(id) && isAction(byId.get(id)!)));
@@ -292,7 +320,7 @@ export function normalizePlan(raw: string, message: string, agents: readonly Tea
   }
   const uncovered = items.filter((item) => !isShared(item) && !reported.has(item.id) && !holders(item.id).length);
   if (missions.length) {
-    const target = missions.find(({ condition, kind }) => !condition && kind !== "review") ?? missions[0];
+    const target = missions.find(({ condition, kind }) => !condition && kind !== "review" && kind !== "reproduce") ?? missions[0];
     for (const { id } of uncovered) target.items.push(id);
   }
   for (const mission of missions) {
@@ -321,11 +349,11 @@ export function normalizePlan(raw: string, message: string, agents: readonly Tea
     questions.push({ ...question, blocks: blocks.length ? blocks : missionIds });
   }
   return { items, missions, questions: questions.slice(0, maxQuestions), answer, needsWrite, reports,
-    requestKind: !needsWrite ? declared ?? "information" : declared === "mixed" || items.some(({ type }) => type === "question" || type === "explanation") ? "mixed" : "build", warnings: [...new Set(warnings)] };
+    requestKind: !needsWrite ? declared ?? "information" : declared === "bugfix" ? "bugfix" : declared === "mixed" || items.some(({ type }) => type === "question" || type === "explanation") ? "mixed" : "build", warnings: [...new Set(warnings)] };
 }
 
-/** État d'une exécution inachevée, conservé par le navigateur. */
-export interface TeamResume { requestKind: RequestKind; items: TeamItem[]; changedFiles: string[]; decisions: { question: string; answer: string }[] }
+/** État d'une exécution inachevée, conservé par la session ou, à défaut, par le navigateur. */
+export interface TeamResume { requestKind: RequestKind; items: TeamItem[]; changedFiles: string[]; decisions: { question: string; answer: string }[]; /** Copie de travail à poursuivre. */ proposalId?: string }
 
 const resumable = ["answered", "met", "not-applicable"];
 export function parseResume(value: unknown, agents: readonly TeamAgent[]): TeamResume | undefined {
@@ -351,17 +379,20 @@ export function parseResume(value: unknown, agents: readonly TeamAgent[]): TeamR
   const requestKind = requestKinds.find((kind) => kind === value.requestKind);
   if (!requestKind) return;
   const decisions = list(value.decisions).slice(0, 10).flatMap((item) => isRecord(item) ? [{ question: text(item.question, 1_200), answer: text(item.answer, 1_200) }] : []);
-  return { requestKind, items, changedFiles, decisions };
+  if (value.proposalId !== undefined && (typeof value.proposalId !== "string" || !/^[\w-]{1,80}$/.test(value.proposalId))) return;
+  return { requestKind, items, changedFiles, decisions, ...(typeof value.proposalId === "string" ? { proposalId: value.proposalId } : {}) };
 }
 
 /** Reprise sans nouvelle analyse : ce qui manque est confié à un agent, puis contrôlé par un autre s'il existe. */
 export function resumePlan({ items, requestKind }: TeamResume, agents: readonly TeamAgent[]): TeamPlan {
-  const needsWrite = requestKind === "build" || requestKind === "mixed";
+  const bugfix = requestKind === "bugfix";
+  const needsWrite = bugfix || requestKind === "build" || requestKind === "mixed";
   const open = items.filter(({ status }) => status === "todo").map(({ id }) => id);
   const builder = chooseBuilder(agents)!;
-  const reviewer = agents.find(({ id }) => id !== builder.id);
+  const reviewer = agents.find(({ id }) => id !== builder.id) ?? (bugfix ? builder : undefined);
   const missions: TeamMission[] = !open.length ? [] : [
-    { id: "M1", agentId: builder.id, title: "Terminer le travail", kind: needsWrite ? "write" : "analysis", items: open, dependsOn: [],
+    ...(bugfix ? [{ id: "M0", agentId: builder.id, title: "Reproduire le bug par un test", mission: reproductionText, kind: "reproduce" as const, items: [], dependsOn: [] }] : []),
+    { id: "M1", agentId: builder.id, title: "Terminer le travail", kind: needsWrite ? "write" : "analysis", items: open, dependsOn: bugfix ? ["M0"] : [],
       mission: "Reprends un travail inachevé. Pars des fichiers présents, conserve ce qui fonctionne et termine tous les éléments de items, dont la note indique ce qui manquait. Corrige aussi les échecs de checks." },
     ...(needsWrite && reviewer ? [{ id: "M2", agentId: reviewer.id, title: "Contrôler le résultat", kind: "review" as const, items: open, dependsOn: ["M1"],
       mission: "Contrôle que chaque élément est réellement satisfait dans les fichiers et les vérifications." }] : []),

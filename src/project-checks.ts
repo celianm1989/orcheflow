@@ -5,12 +5,14 @@ import { readFile } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
 import { dirname, join, relative, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
 import { stopChild } from "./connectors/run-cli.js";
 import { isRecord } from "./errors.js";
 import { redact } from "./redact.js";
 
 export interface ProjectCheck {
-  readonly script: "install" | "test" | "typecheck" | "build" | "start";
+  /** « reproduction » : le seul test qui reproduit le bug signalé. */
+  readonly script: "install" | "reproduction" | "test" | "typecheck" | "build" | "start";
   /** « inconclusive » : la commande tourne, mais rien ne permet de conclure. Ce n'est ni une réussite, ni un défaut. */
   readonly status: "passed" | "failed" | "timed-out" | "cancelled" | "inconclusive";
   readonly exitCode?: number | null;
@@ -21,6 +23,8 @@ export interface ProjectCheck {
   /** Adresse qui a répondu pendant le contrôle du démarrage. */
   readonly url?: string;
 }
+/** Vérification lancée ou terminée par Orcheflow, pour le suivi de l'avancement. */
+export type CheckStep = { type: "check"; script: ProjectCheck["script"]; result?: ProjectCheck } | { type: "no-checks" };
 type Script = "test" | "typecheck" | "build";
 type OnCheck = (script: ProjectCheck["script"], result?: ProjectCheck) => void;
 
@@ -42,19 +46,53 @@ function safeOutput(value: string): string {
 // Les couleurs coupent les adresses affichées par certains serveurs.
 const plain = (value: string) => value.replace(/\x1b\[[0-9;]*[A-Za-z]/g, "");
 
-/** `command` vient toujours d'Orcheflow, jamais d'un modèle. */
-function spawnNpm(root: string, command: string, env: NodeJS.ProcessEnv = {}): ChildProcessWithoutNullStreams {
-  const [file, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", `npm.cmd ${command}`]] : ["npm", command.split(" ")];
-  return spawn(file, args, { cwd: root, windowsHide: true, stdio: "pipe", env: { ...process.env, NO_COLOR: "1", ...env } });
+/** Dossiers où le code d'une copie isolée peut écrire. Sans eux, les scripts s'exécutent avec l'environnement du serveur. */
+export interface Confinement { writable: readonly string[]; temporary: string }
+
+/** Identifiants et réglages des agents : le code du projet n'en a pas besoin. */
+const privateVariable = /secret|credential|passw|token|api_?key|^(claude|anthropic|openai|codex|orcheflow|aws|azure|gh|github|npm_config__?auth)/i;
+
+/**
+ * Environnement du code exécuté dans une copie isolée : écriture limitée à la copie, réseau limité à ce poste.
+ * Les processus Node lancés par ce code héritent des mêmes limites.
+ */
+export function confinedEnvironment({ writable, temporary }: Confinement, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const quoted = (option: string) => `"${option.replaceAll("\\", "/").replaceAll('"', '\\"')}"`;
+  // NODE_TEST_CONTEXT ferait réussir « node --test » sans exécuter un seul test.
+  const env = Object.fromEntries(Object.entries(source).filter(([name]) => !privateVariable.test(name) && !/^(node_options|node_test_context|temp|tmp|tmpdir)$/i.test(name)));
+  return {
+    ...env, TEMP: temporary, TMP: temporary, TMPDIR: temporary,
+    npm_config_cache: join(temporary, "npm-cache"), npm_config_update_notifier: "false",
+    NODE_OPTIONS: [
+      "--permission", "--allow-fs-read=*", ...[...writable, temporary].map((folder) => quoted(`--allow-fs-write=${folder}`)),
+      "--allow-child-process", "--allow-worker", "--allow-addons", "--disable-warning=SecurityWarning",
+      quoted(`--require=${fileURLToPath(new URL("./network-guard.cjs", import.meta.url))}`),
+    ].join(" "),
+  };
 }
 
-async function runNpm(root: string, script: ProjectCheck["script"], command: string, signal?: AbortSignal, delayMs = timeoutMs, env?: NodeJS.ProcessEnv): Promise<ProjectCheck> {
+const options = (root: string, env: NodeJS.ProcessEnv = {}, confinement?: Confinement) => ({
+  cwd: root, windowsHide: true, stdio: "pipe" as const,
+  env: { ...(confinement ? confinedEnvironment(confinement) : process.env), NO_COLOR: "1", ...env },
+});
+
+/** `command` vient toujours d'Orcheflow, jamais d'un modèle. */
+function spawnNpm(root: string, command: string, env?: NodeJS.ProcessEnv, confinement?: Confinement): ChildProcessWithoutNullStreams {
+  const [file, args] = process.platform === "win32" ? ["cmd.exe", ["/d", "/s", "/c", `npm.cmd ${command}`]] : ["npm", command.split(" ")];
+  return spawn(file, args, options(root, env, confinement));
+}
+
+const runNpm = (root: string, script: ProjectCheck["script"], command: string, signal?: AbortSignal, delayMs = timeoutMs, env?: NodeJS.ProcessEnv, confinement?: Confinement): Promise<ProjectCheck> =>
+  capture(script, () => spawnNpm(root, command, env, confinement), signal, delayMs);
+
+/** Lance une commande bornée : délai, annulation, sortie capturée. `inspect` lit la sortie entière conservée, avant sa réduction. */
+async function capture(script: ProjectCheck["script"], start: () => ChildProcessWithoutNullStreams, signal?: AbortSignal, delayMs = timeoutMs, inspect?: (output: string) => void): Promise<ProjectCheck> {
   const started = Date.now();
   if (signal?.aborted) return { script, status: "cancelled", durationMs: 0, output: "" };
   return new Promise((resolve) => {
     let child: ChildProcessWithoutNullStreams;
     try {
-      child = spawnNpm(root, command, env);
+      child = start();
     } catch (error) {
       resolve({ script, status: "failed", durationMs: Date.now() - started, output: error instanceof Error ? error.message : "Échec de démarrage." });
       return;
@@ -69,6 +107,7 @@ async function runNpm(root: string, script: ProjectCheck["script"], command: str
       clearTimeout(timer);
       if (stopTimer) clearTimeout(stopTimer);
       abortListener?.[Symbol.dispose]();
+      inspect?.(plain(output));
       resolve({ script, status: outcome ?? (code === 0 ? "passed" : "failed"), exitCode: code,
         durationMs: Date.now() - started, output: safeOutput(plain(output)) });
     };
@@ -93,8 +132,8 @@ async function runNpm(root: string, script: ProjectCheck["script"], command: str
 }
 
 // CI évite qu'un outil de test reste en attente de modifications.
-const runScript = (root: string, script: Script, signal?: AbortSignal) =>
-  runNpm(root, script, `run ${script}`, signal, timeoutMs, script === "test" ? { CI: "1" } : undefined);
+const runScript = (root: string, script: Script, signal?: AbortSignal, confinement?: Confinement) =>
+  runNpm(root, script, `run ${script}`, signal, timeoutMs, script === "test" ? { CI: "1" } : undefined, confinement);
 
 export interface Manifest { raw: string; name?: string; scripts: Record<string, string>; dependencies: string[]; node?: string }
 
@@ -186,6 +225,7 @@ export async function runProjectChecks(
   signal?: AbortSignal,
   execute: typeof runScript = runScript,
   onCheck?: OnCheck,
+  confinement?: Confinement,
 ): Promise<ProjectCheck[]> {
   const scripts = (await readManifest(root))?.scripts ?? {};
   const results: ProjectCheck[] = [];
@@ -196,12 +236,87 @@ export async function runProjectChecks(
       break;
     }
     onCheck?.(script);
-    const result = await execute(root, script, signal);
+    const result = await execute(root, script, signal, confinement);
     onCheck?.(script, result);
     results.push(result);
     if (result.status !== "passed") break;
   }
   return results;
+}
+
+/** Test désigné par un agent. Le fichier et le nom restent des arguments : aucun ne passe par un interpréteur de commandes. */
+export interface TestTarget { file: string; name?: string; expectedFailure: string }
+export interface TargetedRun { check: ProjectCheck; command: string; /** L'échec porte le message annoncé, et non une erreur de chargement ou de syntaxe. */ expectedFailureFound: boolean }
+
+const targetedTimeoutMs = 120_000;
+const controlCharacters = /[\x00-\x1f\x7f]/;
+
+export function parseTestTarget(value: unknown): TestTarget | undefined {
+  if (!isRecord(value) || typeof value.file !== "string" || typeof value.expectedFailure !== "string") return;
+  const file = value.file.trim().replaceAll("\\", "/").replace(/^\.\//, "");
+  const name = typeof value.name === "string" ? value.name.trim() : "";
+  const expectedFailure = value.expectedFailure.trim();
+  if (!file || file.length > 300 || /^[-/]|:|(^|\/)\.\.(\/|$)|(^|\/)node_modules(\/|$)/.test(file) || !/\.[cm]?[jt]sx?$/.test(file) ||
+      [file, name, expectedFailure].some((text) => controlCharacters.test(text)) || name.length > 200 || expectedFailure.length < 8 || expectedFailure.length > 300) return;
+  return { file, ...(name ? { name } : {}), expectedFailure };
+}
+
+/** Dossier du package.json le plus proche du fichier, sans sortir de la racine. */
+export function packageRoot(root: string, file: string): string {
+  for (let folder = dirname(join(root, file)); folder !== root && folder.startsWith(root + sep); folder = dirname(folder)) {
+    if (existsSync(join(folder, "package.json"))) return folder;
+  }
+  return root;
+}
+
+function installedModule(root: string, path: string): string | undefined {
+  for (let folder = root; ; folder = dirname(folder)) {
+    const file = join(folder, "node_modules", path);
+    if (existsSync(file)) return file;
+    if (dirname(folder) === folder) return;
+  }
+}
+
+const escapePattern = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Arguments de Node pour lancer un seul test avec l'outil que le projet déclare. Rien si cet outil n'est pas reconnu. */
+export function targetedTestArguments(root: string, script: string | undefined, { file, name }: Pick<TestTarget, "file" | "name">): string[] | undefined {
+  const words = (script ?? "node --test").trim().split(/\s+/);
+  const pattern = name ? escapePattern(name) : undefined;
+  const has = (tool: string) => words.some((word) => word === tool);
+  if (has("vitest")) {
+    const tool = installedModule(root, "vitest/vitest.mjs");
+    return tool ? [tool, "run", file, ...(pattern ? ["-t", pattern] : [])] : undefined;
+  }
+  if (has("jest")) {
+    const tool = installedModule(root, "jest/bin/jest.js");
+    return tool ? [tool, "--runTestsByPath", file, ...(pattern ? ["-t", pattern] : [])] : undefined;
+  }
+  if (!["node", "tsx"].includes(words[0]) || !has("--test") || /[&|;<>]/.test(script ?? "")) return;
+  const tool = words[0] === "tsx" ? installedModule(root, "tsx/dist/cli.mjs") : undefined;
+  if (words[0] === "tsx" && !tool) return;
+  // Seuls les chargeurs et les conditions du script sont repris : ses fichiers et ses filtres désignent d'autres tests.
+  const kept = words.flatMap((word, index) => /^--(import|require|loader|conditions)=/.test(word) || /^--experimental-[\w-]+$/.test(word) ? [word]
+    : /^(--import|--require|-r|--loader|--conditions|-C)$/.test(word) && words[index + 1] ? [word, words[index + 1]] : []);
+  return [...(tool ? [tool] : []), ...kept, "--test", "--test-reporter=spec", ...(pattern ? [`--test-name-pattern=${pattern}`] : []), file];
+}
+
+/** Lance uniquement le test désigné. `file` est relatif à `root`, dossier de la copie ou du projet. */
+export async function runTargetedTest(root: string, target: TestTarget, signal?: AbortSignal, confinement?: Confinement, delayMs = targetedTimeoutMs): Promise<TargetedRun> {
+  const product = packageRoot(root, target.file);
+  const file = relative(product, join(root, target.file)).replaceAll("\\", "/");
+  const refuse = (output: string): TargetedRun => ({ check: { script: "reproduction", status: "inconclusive", durationMs: 0, output }, command: "", expectedFailureFound: false });
+  let manifest: Manifest | undefined;
+  try { manifest = await readManifest(product); } catch (error) { return refuse(error instanceof Error ? error.message : ""); }
+  const args = targetedTestArguments(product, manifest?.scripts.test, { file, name: target.name });
+  if (!args) return refuse("L’outil de test de ce projet n’est pas pris en charge pour une exécution ciblée, ou n’est pas installé. Outils reconnus : node --test, tsx --test, vitest et jest.");
+  let full = "";
+  const check = await capture("reproduction", () => spawn(process.execPath, args, options(product, { CI: "1" }, confinement)), signal, delayMs, (output) => { full = output; });
+  const shown = args.map((arg) => { const local = relative(product, arg); return arg.includes("node_modules") && !local.startsWith("..") ? local : arg; });
+  return {
+    check, command: ["node", ...shown.map((arg) => /[\s"]/.test(arg) ? JSON.stringify(arg) : arg)].join(" "),
+    expectedFailureFound: check.status === "failed" && full.includes(target.expectedFailure) && !/\b(SyntaxError|ERR_MODULE_NOT_FOUND|Cannot find module)\b/.test(full),
+  };
 }
 
 /** Commande qui lance le produit. `start` exige souvent une construction préalable. */
@@ -224,7 +339,7 @@ function pageText(html: string): string {
 }
 
 /** Démarre réellement le produit sur un port libre, attend une réponse HTTP locale, puis arrête tout. */
-export async function checkStartup(root: string, built: boolean, signal?: AbortSignal, onCheck?: OnCheck, limitMs = startTimeoutMs): Promise<ProjectCheck | undefined> {
+export async function checkStartup(root: string, built: boolean, signal?: AbortSignal, onCheck?: OnCheck, limitMs = startTimeoutMs, confinement?: Confinement): Promise<ProjectCheck | undefined> {
   const manifest = await readManifest(root);
   const script = manifest && startScript(manifest, built);
   if (!script || signal?.aborted) return;
@@ -233,7 +348,7 @@ export async function checkStartup(root: string, built: boolean, signal?: AbortS
   const port = await freePort();
   // Next.js écoute sinon sur toutes les interfaces, donc sur le réseau local.
   const local = /\bnext\b/.test(manifest.scripts[script]) ? " -- -H 127.0.0.1" : "";
-  const child = spawnNpm(root, `run ${script}${local}`, { PORT: String(port), HOST: "127.0.0.1", BROWSER: "none" });
+  const child = spawnNpm(root, `run ${script}${local}`, { PORT: String(port), HOST: "127.0.0.1", BROWSER: "none" }, confinement);
   let output = "";
   let exit: { code: number | null } | undefined;
   const collect = (chunk: string) => { output = `${output}${chunk}`.slice(-outputLimit * 8); };

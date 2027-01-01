@@ -1,7 +1,8 @@
 import type { Dirent } from "node:fs";
-import { open, readdir } from "node:fs/promises";
+import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { throwIfCancelled } from "./cancellation.js";
+import { isRecord } from "./errors.js";
 
 export interface ProjectContext {
   files: string[];
@@ -26,11 +27,11 @@ export const sensitiveName = /secret|credential|password|passwd|token|api[-_ ]?k
 
 export const isSensitiveName = (name: string): boolean => sensitiveName.test(name);
 
-function isExcluded(entry: Dirent): boolean {
+function isExcludedName(name: string, isDirectory: boolean): boolean {
   // Dotfiles cover .env, .git, .npmrc and most local tool settings.
-  return entry.name.startsWith(".") || isSensitiveName(entry.name) ||
-    (entry.isDirectory() && ignoredDirectories.has(entry.name.toLowerCase()));
+  return name.startsWith(".") || isSensitiveName(name) || (isDirectory && ignoredDirectories.has(name.toLowerCase()));
 }
+const isExcluded = (entry: Dirent): boolean => isExcludedName(entry.name, entry.isDirectory());
 
 export async function listFiles(root: string, signal?: AbortSignal, max = { files: maxFiles, directories: maxDirectories }) {
   const files: string[] = [];
@@ -105,4 +106,115 @@ export async function readProjectContext(root: string, request: string, signal?:
     }
   }
   return { files, filesTruncated, documents };
+}
+
+/** Ce qu'un agent en lecture seule peut demander pour explorer le projet. Orcheflow exécute, l'agent n'a aucun outil. */
+export type ExploreRequest =
+  | { type: "search"; query: string; path?: string }
+  | { type: "read"; path: string; startLine: number; endLine: number };
+export interface SearchResult { type: "search"; query: string; path?: string; matches: { path: string; line: number; text: string }[]; truncated: boolean; error?: string }
+export interface ReadResult { type: "read"; path: string; startLine: number; endLine: number; totalLines: number; text: string; truncated: boolean; error?: string }
+export type ExploreResult = SearchResult | ReadResult;
+
+export const exploreLimits = {
+  requests: 6, queryChars: 200, matches: 40, matchesPerFile: 8, matchChars: 240,
+  lines: 250, chars: 10_000, fileBytes: 1_000_000, scannedBytes: 60_000_000, files: 5_000, directories: 2_000,
+};
+const notReadable = "Fichier introuvable, exclu ou hors du projet.";
+
+/** Les demandes inexploitables sont écartées. Une liste vide signifie qu'il n'y a rien à exécuter. */
+export function parseExploreRequests(value: unknown): ExploreRequest[] {
+  const requests: ExploreRequest[] = [];
+  const pathOf = (path: unknown) => typeof path === "string" && path.trim() && path.length <= 500 ? path.trim().replaceAll("\\", "/").replace(/^\.\/|\/$/g, "") : undefined;
+  for (const item of Array.isArray(value) ? value as unknown[] : []) {
+    if (requests.length >= exploreLimits.requests) break;
+    if (!isRecord(item)) continue;
+    const path = pathOf(item.path);
+    if (item.type === "search" && typeof item.query === "string" && item.query.trim().length >= 2) {
+      requests.push({ type: "search", query: item.query.trim().slice(0, exploreLimits.queryChars), ...(path && path !== "." ? { path } : {}) });
+    }
+    if (item.type === "read" && path) {
+      const line = (number: unknown, fallback: number) => typeof number === "number" && Number.isInteger(number) && number >= 1 ? number : fallback;
+      const startLine = line(item.startLine, 1);
+      const endLine = Math.min(Math.max(startLine, line(item.endLine, startLine + exploreLimits.lines - 1)), startLine + exploreLimits.lines - 1);
+      requests.push({ type: "read", path, startLine, endLine });
+    }
+  }
+  return requests;
+}
+
+/** Applique à un chemin demandé par un agent les exclusions du parcours, et refuse tout lien. Renvoie undefined s'il n'est pas lisible. */
+async function readablePath(root: string, path: string): Promise<string | undefined> {
+  const parts = path.split("/");
+  // Le deux-points couvre les lecteurs et les flux NTFS secondaires, qui contourneraient les noms exclus.
+  if (!path || path.length > 500 || /[\0:\\]/.test(path) || parts.some((part) => !part || part === "." || part === ".." || /[. ]$/.test(part))) return;
+  let current = await realpath(root);
+  for (const [index, part] of parts.entries()) {
+    const last = index === parts.length - 1;
+    current = join(current, part);
+    const info = await lstat(current).catch(() => undefined);
+    if (!info || info.isSymbolicLink() || isExcludedName(part, !last || info.isDirectory())) return;
+    if (last ? !info.isFile() : !info.isDirectory()) return;
+  }
+  // Un nom court Windows (SECRET~1) désigne un autre nom que celui contrôlé.
+  const canonical = await realpath(current);
+  return canonical.toLowerCase() === current.toLowerCase() ? current : undefined;
+}
+
+async function readText(path: string): Promise<string | undefined> {
+  if ((await stat(path)).size > exploreLimits.fileBytes) return;
+  const bytes = await readFile(path);
+  return bytes.includes(0) ? undefined : bytes.toString("utf8");
+}
+
+/** Recherche un texte littéral, sans distinguer la casse, dans les fichiers que le contexte pourrait lister. */
+export async function searchProject(root: string, { query, path }: { query: string; path?: string }, signal?: AbortSignal): Promise<SearchResult> {
+  const listed = await listFiles(root, signal, exploreLimits);
+  const wanted = query.toLowerCase();
+  const scope = path?.toLowerCase();
+  const matches: SearchResult["matches"] = [];
+  let truncated = listed.filesTruncated;
+  let scanned = 0;
+  for (const file of listed.files) {
+    if (scope && file.toLowerCase() !== scope && !file.toLowerCase().startsWith(`${scope}/`)) continue;
+    throwIfCancelled(signal);
+    if (matches.length >= exploreLimits.matches || scanned >= exploreLimits.scannedBytes) { truncated = true; break; }
+    const text = await readText(join(root, file)).catch(() => undefined);
+    if (text === undefined) continue;
+    scanned += text.length;
+    if (!text.toLowerCase().includes(wanted)) continue;
+    let found = 0;
+    for (const [index, line] of text.split(/\r?\n/).entries()) {
+      const at = line.toLowerCase().indexOf(wanted);
+      if (at < 0) continue;
+      if (found++ >= exploreLimits.matchesPerFile || matches.length >= exploreLimits.matches) { truncated = true; break; }
+      // Une ligne très longue, souvent minifiée, est réduite autour du texte trouvé.
+      const from = Math.max(0, at - exploreLimits.matchChars / 2);
+      matches.push({ path: file, line: index + 1, text: line.slice(from, from + exploreLimits.matchChars).trim() });
+    }
+  }
+  return { type: "search", query, ...(path ? { path } : {}), matches, truncated };
+}
+
+/** Lit une plage de lignes d'un fichier du projet. */
+export async function readLines(root: string, { path, startLine, endLine }: { path: string; startLine: number; endLine: number }): Promise<ReadResult> {
+  const failure = (error: string): ReadResult => ({ type: "read", path, startLine, endLine, totalLines: 0, text: "", truncated: false, error });
+  const file = await readablePath(root, path).catch(() => undefined);
+  if (!file) return failure(notReadable);
+  const content = await readText(file).catch(() => undefined);
+  if (content === undefined) return failure("Fichier binaire, illisible ou trop volumineux.");
+  const lines = content.split(/\r?\n/);
+  if (startLine > lines.length) return { ...failure(`Ce fichier compte ${lines.length} lignes.`), totalLines: lines.length };
+  const end = Math.min(endLine, lines.length, startLine + exploreLimits.lines - 1);
+  const text = lines.slice(startLine - 1, end).map((line, index) => `${startLine + index}: ${line}`).join("\n");
+  return { type: "read", path, startLine, endLine: end, totalLines: lines.length, text: text.slice(0, exploreLimits.chars), truncated: text.length > exploreLimits.chars };
+}
+
+export async function exploreProject(root: string, requests: readonly ExploreRequest[], signal?: AbortSignal): Promise<ExploreResult[]> {
+  const results: ExploreResult[] = [];
+  for (const request of requests) {
+    throwIfCancelled(signal);
+    results.push(request.type === "search" ? await searchProject(root, request, signal) : await readLines(root, request));
+  }
+  return results;
 }

@@ -260,3 +260,22 @@ test("aucun fichier écrit : le contrôle attend que le produit existe", async (
   assert.ok(reviews.length === 1 && reviews[0] > lastWrite, JSON.stringify(calls.map(({ agent, access }) => [agent, access])));
   assert.deepEqual([result.delivery, commands], ["verified", ["install", "build", "start"]]);
 });
+
+test("checks projet : lance uniquement les scripts reconnus déclarés et s’arrête au premier échec", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orcheflow-project-checks-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "test", typecheck: "typecheck", arbitrary: "ignored", build: "build" } }));
+  const executed: string[] = [];
+  const result = await runProjectChecks(root, undefined, async (_root, script) => {
+    executed.push(script);
+    return { script, status: "failed", exitCode: 1, durationMs: 1, output: "token=private-value" };
+  });
+  assert.deepEqual(executed, ["test"]);
+  assert.equal(result[0].status, "failed");
+});
+
+test("checks projet : ignore proprement un projet sans package.json", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orcheflow-no-manifest-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  assert.deepEqual(await runProjectChecks(root), []);
+});

@@ -20,18 +20,6 @@ export function parseRole(value: unknown): AgentRole | undefined {
   return { name, instructions };
 }
 
-export function parseModels(value: unknown): AgentModels | undefined {
-  if (!isRecord(value)) return;
-  const models: AgentModels = {};
-  for (const provider of providers) {
-    const model = value[provider];
-    if (model === undefined) continue;
-    if (typeof model !== "string" || (model !== "" && !modelPattern.test(model))) return;
-    models[provider] = model;
-  }
-  return models;
-}
-
 /** Règles de travail de tous les agents, quel que soit leur rôle. Les profils de rôles ne les répètent pas. */
 export const commonInstructions = `Instructions communes à tous les agents, à appliquer dans les limites fixées par ce message :
 

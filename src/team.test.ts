@@ -372,3 +372,21 @@ test("équipe : une réalisation autorisée reçoit une mission d'écriture mêm
   assert.deepEqual(calls.map(({ agent, access }) => [agent, access]), [["Arthur", "read-only"], ["Victor", "read-only"], ["Alice", "workspace-write"], ["Arthur", "read-only"]]);
   assert.match(calls[1].prompt, /omets-le de items/);
 });
+
+test("rédaction : un post est cadré, écrit, relu puis finalisé par son rédacteur, sans fichier ni question", async () => {
+  const lea = agent("Léa", "Claude", "Rédacteur LinkedIn");
+  const marc = agent("Marc", "Codex", "Technical Writer");
+  const message = "Rédige un post LinkedIn sur Orcheflow.";
+  const items = [item("E1", "deliverable", "Un post LinkedIn sur Orcheflow"), item("E2", "constraint", "Aucun fait inventé")];
+  const missions = [mission("M1", "Léa", ["E1"]), mission("M2", "Marc", ["E1", "E2"], { kind: "review", dependsOn: ["M1"] })];
+  const { run, calls } = scenario({
+    Léa: [{ requestKind: "analysis", items, missions }, done("Premier jet", [["E1", "met"], ["E2", "met"]]), "Post final"],
+    Marc: [done("Deux mots à couper", [["E1", "met"], ["E2", "met"]])],
+  }, { agents: [lea, marc], message, maxCalls: 4 });
+  const result = await run;
+  assert.deepEqual(calls.map(({ agent, access }) => [agent, access]), [["Léa", "read-only"], ["Léa", "read-only"], ["Marc", "read-only"], ["Léa", "read-only"]]);
+  assert.match(calls[3].prompt, /Deux mots à couper/);
+  assert.deepEqual([result.status, result.final, result.delivery, result.changedFiles], ["succeeded", "Post final", undefined, []]);
+  // Un rôle de cadrage présent dans l'équipe prendrait l'analyse et la réponse finale.
+  assert.equal(chooseCoordinator([lea, marc, arthur]).id, "Arthur");
+});

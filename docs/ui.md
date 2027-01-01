@@ -25,18 +25,18 @@ Si un serveur tourne déjà sur ce port, redémarrez-le avec la nouvelle configu
 
 ## Projets
 
-Un projet regroupe des conversations autour d’un même dossier, avec ses instructions, ses fichiers de référence, sa mémoire et ses réglages d’agents. La barre latérale distingue les **Projets**, dépliables, et les **Conversations indépendantes**. Les conversations créées avant cette version restent indépendantes et inchangées.
+Un projet regroupe des conversations autour d’un même dossier, avec ses instructions, ses fichiers de référence, sa mémoire et ses réglages d’agents. La barre latérale distingue les **Projets**, dépliables, et les **Conversations indépendantes**. Une conversation indépendante rejoint un projet à sa prochaine demande (voir **Demande à l’équipe**).
 
 - **＋** à côté de **Projets** crée un projet. Le nom et le dossier sont obligatoires ; la description, l’icône, la couleur, les instructions et la mémoire se modifient ensuite dans **Paramètres**.
 - Cliquer sur un projet ouvre son accueil, avec les rubriques **Conversations**, **Agents**, **Instructions**, **Fichiers**, **Mémoire** et **Paramètres**. Un message envoyé depuis l’accueil démarre une nouvelle conversation, tout comme le **＋** de la ligne du projet.
-- Sur l’accueil, le panneau **Équipe d’agents** modifie la configuration par défaut du projet : mode, rôles, modèles, fournisseur de chaque étape et limites. Une conversation du projet suit ces réglages tant qu’elle ne choisit pas les siens (voir **Configuration des agents**).
+- Sur l’accueil, le panneau **Équipe d’agents** modifie la configuration par défaut du projet : plafond d’appels et cycles de correction. Une conversation du projet suit ces réglages tant qu’elle ne choisit pas les siens (voir **Configuration des agents**).
 - Une conversation de projet hérite du dossier principal. Le bouton **Utiliser** du panneau **Fichiers du dossier** choisit un sous-dossier. Le bandeau au-dessus des messages indique le projet, le dossier principal et le dossier courant. Pour utiliser un autre dossier, cliquez sur **Changer de dossier…** (en haut de la page, au-dessus des messages ou sur l’accueil) : toutes les conversations du projet suivent. Le même bouton change le dossier d’une conversation indépendante, sans toucher aux autres.
 - **Déplacer**, sous chaque conversation de la liste et au-dessus de ses messages, la rattache à un projet existant ou à un nouveau projet, ou la rend indépendante, et annonce les effets avant de valider.
 - **Archiver** range le projet à part et bloque ses exécutions jusqu’à **Restaurer**. **Supprimer** demande une confirmation, efface les données du projet dans Orcheflow et rend ses conversations indépendantes. Le dossier et ses fichiers ne sont jamais supprimés.
 
 ### Contexte transmis
 
-À chaque appel d’agent, dans tous les modes, Orcheflow joint les instructions du projet (8 000 caractères au plus), sa mémoire (12 000) et les noms de ses fichiers de référence. Le contenu d’un fichier n’est joint que si la demande ou les messages récents citent son nom, reprennent un mot de ce nom ou partagent au moins deux mots de cinq lettres ou plus avec son texte. Au plus quatre extraits de 8 000 caractères partent. Le panneau **Exécution** indique ce qui a été transmis. Cette sélection compare des mots, pas le sens : si un fichier manque, citez son nom.
+À chaque appel d’agent, Orcheflow joint les instructions du projet (8 000 caractères au plus), sa mémoire (12 000) et les noms de ses fichiers de référence. Le contenu d’un fichier n’est joint que si la demande ou les messages récents citent son nom, reprennent un mot de ce nom ou partagent au moins deux mots de cinq lettres ou plus avec son texte. Au plus quatre extraits de 8 000 caractères partent. Le panneau **Exécution** indique ce qui a été transmis. Cette sélection compare des mots, pas le sens : si un fichier manque, citez son nom.
 
 Les fichiers de référence sont des copies en texte UTF-8 : Markdown, TXT, JSON et code source. Un projet accepte 20 fichiers, 100 000 caractères par fichier et 400 000 au total. Ajouter un fichier de même nom remplace la copie. Les noms évoquant un secret sont refusés. Modifier le fichier d’origine ne met pas la copie à jour.
 
@@ -60,7 +60,9 @@ Supprimer un agent conserve les conversations et ses productions. Supprimer un r
 
 ### Demande à l’équipe
 
-Le mode **Équipe du projet · orchestration autonome** est réservé aux conversations d’un projet. Tous les agents actifs participent, sauf si vous en décochez dans le panneau de droite. **S’adresser à** limite la demande à un seul agent.
+**Équipe du projet · orchestration autonome** est le seul mode de collaboration de l’interface. L’équipe appartient à un projet : lorsque vous envoyez une demande depuis une conversation indépendante, celle-ci rejoint le projet qui utilise son dossier, avec son équipe et ses permissions. Si aucun projet actif ne l’utilise, Orcheflow en crée un, avec un agent Codex et un agent Claude, sans permission d’écriture. Le panneau de droite l’annonce avant l’envoi et le sous-dossier choisi est conservé.
+
+Tous les agents actifs participent, sauf si vous en décochez dans le panneau de droite. **S’adresser à** limite la demande à un seul agent.
 
 1. Un agent analyse la demande. Orcheflow en tire une liste d’éléments : objectifs, questions, exigences, contraintes, interdictions, conditions, attentes, préférences et livrables. Une question écrite avec un point d’interrogation est ajoutée même si l’agent l’oublie. Une demande simple s’arrête à ce premier appel.
 2. Les missions s’exécutent l’une après l’autre, selon leurs dépendances. Chaque agent reçoit son profil, les éléments qui le concernent, les contraintes et les résultats dont il dépend.
@@ -70,7 +72,38 @@ Le mode **Équipe du projet · orchestration autonome** est réservé aux conver
 
 **Suivi de la demande** donne le statut de chaque élément. « Contrôlé par » désigne un autre agent que l’auteur du travail. « Selon » désigne l’auteur lui-même : c’est une déclaration, pas une vérification.
 
-Le plafond est de 6 appels par défaut. Une équipe de trois agents ou plus avec des corrections peut demander 8 ou 12 appels.
+Le plafond est de 10 appels par défaut, et de 12 au plus. Une recherche dans le projet compte comme un appel.
+
+### Signaler et corriger un bug
+
+Dans un dépôt Git, décrivez le symptôme. Il n’est pas nécessaire de nommer un fichier.
+
+1. L’agent cherche du texte et ouvre des passages du projet, en lecture seule.
+2. Orcheflow copie le projet dans le dossier temporaire, avec vos modifications locales et vos fichiers non suivis. Les fichiers ignorés par Git, les liens et les fichiers de secrets n’y sont pas.
+3. L’agent écrit un test qui reproduit le bug. Orcheflow le lance et vérifie qu’il échoue avec le message annoncé. Ce test est ensuite figé.
+4. L’agent corrige. Orcheflow relance le même test, puis les scripts `test`, `typecheck`, `build` et le démarrage.
+5. **Changements proposés** affiche le diff à côté des vérifications. **Appliquer ce fichier** écrit un seul fichier dans votre dossier, **Tout appliquer** les écrit tous et **Refuser la proposition** laisse votre dossier intact.
+
+Si vous avez modifié un fichier depuis le début de la demande, Orcheflow signale un conflit et garde votre version. Les vérifications portent sur la proposition entière : après une application partielle, relancez vos tests. Sans échec avant et réussite après, le correctif est présenté comme non prouvé.
+
+Les autres réalisations dans un dépôt Git passent aussi par une copie et une proposition. Hors d’un dépôt Git, les agents écrivent directement dans le dossier, et le test de reproduction n’est pas créé.
+
+Une proposition survit à l’arrêt du serveur : voir la section suivante. Une copie laissée par un serveur arrêté est supprimée du dossier temporaire après 7 jours, à la prochaine demande qui crée une copie.
+
+Pour essayer, créez une copie de la démo qui contient un défaut de persistance, puis choisissez ce dossier dans un projet :
+
+```powershell
+node demos/persistence-bug/prepare.js C:\Temp\courses-bug
+```
+
+### Un seul abonnement
+
+Claude Code ou Codex CLI suffit. Si une seule des deux est installée, elle reçoit toutes les étapes, avec son modèle par défaut pour les agents configurés sur l’autre. Un agent nommé d’après le fournisseur absent est alors renommé pour cette exécution, par exemple « Claude (remplace Codex) ». Pour n’utiliser qu’un fournisseur alors que les deux sont installés :
+
+```powershell
+$env:ORCHEFLOW_PROVIDERS = "Claude"
+npm.cmd run ui
+```
 
 ### Écriture
 
@@ -90,21 +123,27 @@ Pour une réalisation, un texte ne suffit pas : sans fichier créé ou modifié,
 
 La réponse finale porte l’un de ces titres : **Produit livré, vérifications réussies**, **Produit créé, non vérifié par une exécution**, **Réalisation inachevée** ou **Aucun fichier créé**. Orcheflow y ajoute le dossier, les prérequis, les commandes, l’adresse, les variables d’environnement et les vérifications exécutées, d’après les fichiers réels.
 
-Si le budget est épuisé, si une permission manque ou si l’exécution est interrompue, les fichiers restent en place. **Reprendre le travail** relance la demande à partir des éléments restants, sans nouvelle analyse, avec un nouveau plafond d’appels. Lancez Orcheflow depuis un terminal ordinaire. Lancé depuis une session Claude Code, il peut en hériter des permissions plus strictes : Claude refuse alors toute écriture, et un avertissement s’affiche au démarrage.
+Si le budget est épuisé, si une permission manque ou si l’exécution est interrompue, le travail est conservé dans la copie, ou dans le dossier hors d’un dépôt Git. **Reprendre le travail** relance la demande à partir des éléments restants, sans nouvelle analyse, avec un nouveau plafond d’appels. Lancez Orcheflow depuis un terminal ordinaire. Lancé depuis une session Claude Code, il peut en hériter des permissions plus strictes : Claude refuse alors toute écriture, et un avertissement s’affiche au démarrage.
 
-L’interaction dans la page n’est pas testée automatiquement : seul son chargement l’est.
+Pour un bug, l’interaction dans la page est testée si l’agent écrit un test qui la couvre. Sinon, seul le chargement de la page l’est.
 
 ### Projets existants
 
-Au premier chargement, chaque projet reçoit deux agents, **Codex** et **Claude**, avec ses rôles et modèles actuels. Les conversations déjà commencées gardent leur mode, les nouvelles utilisent l’équipe. Un mode choisi auparavant pour le projet ou dans **Général** est conservé. Les conversations indépendantes ne changent pas. Un serveur plus ancien ne propose pas les équipes : redémarrez-le.
+Au premier chargement, chaque projet reçoit deux agents, **Codex** et **Claude**, avec ses rôles et modèles actuels. Un serveur démarré avant cette version ne convient plus à l’interface : redémarrez-le.
+
+### Anciennes conversations
+
+Les modes Dialogue, Dialogue autonome, **Proposition, critique et révision** et Produit autonome n’existent plus dans l’interface. Les conversations qui les ont utilisés restent lisibles : réponses, questions, critères, vérifications et erreurs. Une nouvelle demande dans l’une d’elles est confiée à l’équipe. Un dossier `.orcheflow` laissé dans un projet par le mode Produit autonome ne sert plus ; vous pouvez le supprimer.
+
+En ligne de commande, `npm.cmd start -- "Votre tâche"` garde l’enchaînement proposition, critique et révision.
 
 ## Configuration des agents
 
-Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre trois rubriques : **Général** (rôles, mode et limites par défaut), **Rôles** et **Modèles**. Tout est enregistré dans `localStorage`, clé `orcheflow.config.v1`.
+Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre trois rubriques : **Général** (limites par défaut, rôles des deux agents d’un nouveau projet), **Rôles** et **Modèles**. Tout est enregistré dans `localStorage`, clé `orcheflow.config.v1`.
 
 ### Rôles
 
-Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 22 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
+Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 23 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
 
 Les profils fournis suivent tous le même plan : mission, expertises, responsabilités, informations nécessaires, méthode de travail, livrables, critères de qualité et limites. Dans la fiche d’un rôle, **Aperçu** affiche les titres, les listes, le gras et le code en ligne ; les autres marques Markdown restent en texte.
 
@@ -134,14 +173,7 @@ Ajouter, modifier ou retirer un modèle ne change rien chez le fournisseur ni da
 
 ### Priorité
 
-Le panneau **Équipe d’agents** règle le rôle et le modèle de chaque agent, pour tous les modes. Les champs acceptent la saisie, les flèches, Entrée et Échap. Le premier réglage trouvé s’applique :
-
-1. la conversation ;
-2. son projet ;
-3. la configuration d’Orcheflow ;
-4. le modèle par défaut du fournisseur.
-
-L’option **Par défaut : …** revient au réglage hérité. Modifier une conversation ne touche pas les autres.
+Le rôle et le modèle se règlent pour chaque agent, dans la rubrique **Agents** du projet. Pour le plafond d’appels et les cycles de correction, le premier réglage trouvé s’applique : la conversation, puis son projet, puis **Général**. Modifier une conversation ne touche pas les autres.
 
 ### Historique
 
@@ -149,13 +181,9 @@ Chaque exécution garde, dans le bloc **Agents**, le rôle de chaque agent appel
 
 ## Travail dans un projet
 
-Chaque conversation garde son dossier et ses rôles. En mode **Dialogue Codex ↔ Claude**, le rôle initial de Codex est **Product Owner**, celui de Claude **Développeur Full Stack**. Les instructions du rôle choisi sont transmises à l’agent, même si les rôles sont inversés. Choisissez entre un et trois allers-retours manuels ou le mode autonome. Chaque intervention reçue reste dans la conversation après un arrêt ou un échec.
+Chaque conversation garde son dossier. Chaque production reçue y reste après un arrêt ou un échec.
 
-Le nombre d’allers-retours est un maximum. Si les deux agents confirment l’un après l’autre que la demande est entièrement traitée, le dialogue s’arrête et les tours restants sont indiqués **Non nécessaire**. L’avis d’un seul agent ne suffit pas. Après l’appel de Codex autorisé à écrire, Orcheflow relit le projet pour que les tours suivants voient les fichiers créés.
-
-Le mode **Proposition, critique et révision** permet toujours de choisir le fournisseur et la consigne de chacune des trois étapes. Dans **Dialogue Codex ↔ Claude**, le réglage **Rythme du dialogue** conserve les allers-retours manuels et ajoute **Autonome · critères et questions**. Le mode autonome exige que les agents rendent des objets JSON structurés pour annoncer une action, demander une clarification ou déclarer des critères satisfaits. Il s’arrête lorsque chaque critère a une preuve, ou au plafond choisi (4, 6, 8 ou 12 appels). Au plafond, le meilleur résultat et les critères encore non satisfaits restent affichés. Les échanges ne montrent que les actions, décisions et résultats utiles.
-
-Une question structurée apparaît pendant le flux. L’interface prend en charge les choix uniques, multiples, l’option **Autre** et les réponses libres. Une réponse est validée par le serveur, ajoutée au contexte comme donnée, puis le dialogue reprend à l’agent suivant sans rejouer les appels déjà effectués. **Arrêter** fonctionne également pendant cette attente. Le mode de dialogue autonome ne change pas les permissions : les agents n’obtiennent aucun outil de plus; l’autorisation d’écriture Codex reste ponctuelle, explicite et limitée à son premier appel si l’utilisateur la confirme.
+Une question apparaît pendant l’exécution : choix unique, choix multiples, option **Autre** ou réponse libre. Le serveur valide la réponse, l’ajoute au contexte comme donnée, puis le travail reprend sans rejouer les appels déjà effectués. **Arrêter** fonctionne aussi pendant cette attente.
 
 ### Suivi de l’avancement
 
@@ -171,9 +199,7 @@ Le panneau **Consoles des agents** conserve pour chaque tour les événements ut
 
 Le titre des consoles indique l’exécution affichée (date, mode, état). Sous chaque agent, **Debug** détaille l’appel : démarrage du processus, accès, délai, taille du prompt, événements de la CLI, absence de sortie par tranches de 30 secondes, reconnexions, leur cause classée et le code HTTP éventuel, motif d’arrêt et code de fermeture. **Copier le diagnostic** copie les consoles et le debug de cette exécution. Seuls des mesures et des libellés connus y figurent, jamais les prompts, réponses ou messages d’erreur bruts.
 
-Le mode **Produit autonome** enchaîne cadrage Codex, implémentation Claude, contrôles du projet et revue Codex. Si des informations métier indispensables manquent, il regroupe les questions et s’arrête avant l’écriture. Les décisions secondaires deviennent des hypothèses documentées. Le dialogue et le workflow précédents restent disponibles.
-
-En mode Produit autonome, Codex cadre les critères en lecture seule. Claude dispose de l’écriture dans le workspace sélectionné pour l’implémentation et les corrections regroupées. Le plafond de cycles se choisit entre 0 et 3 (2 par défaut). Orcheflow lance, dans cet ordre, les scripts `npm run test`, `npm run typecheck`, puis `npm run build` lorsqu’ils sont présents dans `package.json`; il s’arrête au premier échec et n’installe aucun package. Les erreurs de ces scripts et des extraits bornés du projet sont transmis aux agents pour la revue. Les scripts npm sont du code du projet et s’exécutent sous votre compte Windows : utilisez ce mode seulement avec un workspace de confiance.
+Les cycles de correction se choisissent entre 0 et 3 (2 par défaut). Les scripts npm sont du code du projet et s’exécutent sous votre compte Windows : n’autorisez leur lancement que dans un dossier de confiance.
 
 Chaque appel d’agent dispose de 10 minutes. Au dépassement, l’appel est relancé seulement s’il n’a pas commencé à modifier le projet. Sinon, l’exécution s’arrête et les fichiers déjà modifiés restent en place. Pour changer le délai des appels avec écriture, par exemple à 15 minutes, définissez la variable avant de démarrer le serveur. Une valeur invalide empêche son démarrage.
 
@@ -182,50 +208,68 @@ $env:ORCHEFLOW_WRITE_TIMEOUT_MS = '900000'
 npm.cmd run ui
 ```
 
-La revue donne un statut et une preuve pour chaque critère. Les anomalies bloquantes et échecs de vérification sont regroupés dans un retour à Claude. Les suggestions facultatives ne déclenchent pas de correction. La boucle s’arrête au plafond choisi ou si la même revue revient sans progrès. Si aucun blocage ne reste mais qu’un critère est déclaré non vérifiable, Orcheflow demande une seule phase de vérification manuelle et ne relance pas Claude inutilement. Le rapport affiche le cadrage, les hypothèses, les vérifications réelles, la revue, les cycles et les appels. Sans script reconnu, aucun test automatisé n’est annoncé; l’évaluation du reviewer se limite aux extraits fournis.
-
-Dans les modes Dialogue et workflow, un nouveau message transmet un résumé borné des trois derniers tours de la conversation active. Les productions intermédiaires restent consultables localement, mais ne sont pas toutes renvoyées aux agents. Le panneau **Exécution** suit la progression et **Arrêter** demande l'annulation.
+Un nouveau message transmet un résumé borné des trois derniers tours de la conversation active. Les productions intermédiaires restent consultables localement, mais ne sont pas toutes renvoyées aux agents. Le panneau **Exécution** suit la progression et **Arrêter** demande l'annulation.
 
 Le bandeau affiche le chemin complet. Le navigateur envoie l’identifiant du projet et le chemin relatif du sous-dossier sélectionné. Le serveur résout et vérifie le chemin canonique avant de lancer les CLI dans ce dossier. Le serveur écoute uniquement sur 127.0.0.1 et contrôle l’origine des demandes de sélection, de fichier et d’exécution. Les restrictions CLI et le transport UTF-8 sur stdin restent actifs. Enregistrez uniquement des dépôts de confiance, car les réserves sur les politiques et hooks continuent de s’appliquer.
 
-### Fichier de relais
-
-En mode Produit autonome, Orcheflow enregistre le passage de relais entre Codex et Claude dans `.orcheflow/runs/<id>.json`, au sein du dossier de travail. Le fichier est créé après le cadrage, juste avant la première écriture de Claude, puis mis à jour à chaque étape : cadrage et hypothèses, fichiers créés ou modifiés, état des vérifications, critères non satisfaits, anomalies bloquantes, cycles et code d’erreur éventuel. Aucun fichier n’est créé si le cadrage demande une clarification.
-
-Orcheflow est le seul à gérer ce fichier et transmet lui-même les informations utiles à chaque agent. Codex reçoit la liste des fichiers modifiés et ses extraits de relecture les privilégient. Pour une correction, Claude reçoit le cadrage, les fichiers déjà modifiés et les seuls points bloquants. Le rapport final indique le chemin du fichier.
-
-Après un échec ou un arrêt, le statut `interrupted` et les fichiers déjà modifiés restent consultables. Si le serveur s’arrête brutalement, le dernier statut enregistré reste affiché. La reprise automatique d’une exécution n’est pas implémentée. Les fichiers ne sont pas supprimés automatiquement; vous pouvez effacer `.orcheflow` quand aucune exécution n’est en cours.
-
-Les fichiers modifiés sont repérés par taille et date pendant les appels d’écriture, avec les exclusions décrites plus bas et au plus 5 000 fichiers examinés. Une modification faite par un autre programme pendant un appel y figure donc aussi.
-
-## Autorisation d'écriture Codex
-
-Par défaut, Codex utilise le sandbox `read-only`. Pour autoriser une modification, cochez **Autoriser Codex à modifier ce projet pour ce tour**, puis confirmez le nom du projet dans la boîte de dialogue. L'autorisation est transmise par le serveur avec l'identifiant du projet et s'applique au premier appel Codex uniquement. Elle est consommée au lancement de l'appel. Tous les appels suivants, dont la synthèse, reviennent en `read-only`; Claude conserve ses restrictions sans outil. Le mode **Proposition, critique et révision** n'accepte pas cette autorisation et le mode de démonstration n'offre aucune écriture.
-
-Pour ce seul appel, le connecteur passe `--sandbox workspace-write` et démarre dans la racine canonique du projet choisi. Aucun `--add-dir` n'est fourni. Le prompt demande d'effectuer la modification même avec le rôle Product Owner, puis d'indiquer les fichiers touchés. Le sandbox autorise directement les modifications dans son workspace : la confirmation de l'IHM constitue l'autorisation humaine pour cet appel, et Codex ne demande pas une validation séparée pour chaque fichier modifié. Les tentatives qui sortent de la portée autorisée restent régies par la politique d'approbation héritée. Le lanceur non interactif ne fournit pas de canal d'approbation manuelle pendant l'exécution; une action qui requiert une approbation peut donc échouer au lieu d'afficher une demande.
+## Verrou d’un projet
 
 Le serveur garde un verrou par chemin réel de projet. Une autre exécution du même projet est refusée avant tout appel; les exécutions sur des projets distincts peuvent continuer. Si un processus d’écriture n’a jamais démarré ou si sa fermeture est confirmée, le verrou est libéré. Si la fermeture reste incertaine, le projet demeure verrouillé jusqu'au redémarrage du serveur Orcheflow. Le verrou est en mémoire et ne survit pas à un redémarrage.
 
 ## Contenu transmis aux agents
 
-À chaque demande, Orcheflow lit le projet et transmet aux deux fournisseurs, dans les deux modes :
+À chaque demande, Orcheflow lit le projet et transmet aux agents :
 
 - la liste des fichiers, limitée à 300 noms ;
 - les documents de présentation à la racine, par exemple `README.md`, `PROJECT_STATE.md` ou `package.json` ;
 - les fichiers dont le nom apparaît dans vos messages, par exemple « relis `src/panier.ts` ».
 
-Au plus 8 extraits sont envoyés, avec 8 000 caractères par fichier et 32 000 au total. Le panneau **Exécution** affiche les extraits transmis. Dans Dialogue, Claude n’a aucun outil et Codex reste en lecture seule sauf autorisation explicite. En mode Produit autonome, Claude a accès aux outils de fichiers limités au workspace. S'il lui manque un fichier en lecture seule, nommez-le dans le message suivant.
+Au plus 8 extraits sont envoyés, avec 8 000 caractères par fichier et 32 000 au total. Le panneau **Exécution** affiche les extraits transmis. S’il manque un fichier à un agent en lecture seule, nommez-le dans le message suivant.
 
 Les fichiers commençant par un point, les dépendances, les dossiers de build, les liens symboliques et les noms évoquant un secret (`password`, `token`, `credential`, `.pem`, etc.) sont exclus. Ce filtre porte sur les noms. Un secret écrit dans un fichier ordinaire n'est pas détecté, et `.gitignore` n'est pas lu.
 
-Sans autorisation d’écriture, Dialogue et le workflow produisent une réponse ou une proposition. Choisir un projet seul ne donne pas de permission d’écriture, et un message ou l’historique ne peut pas l’activer. Pour Produit autonome, l’utilisateur coche et confirme l’autorisation. Claude reçoit `--restricted`, `--safe-mode`, `--strict-mcp-config`, les outils `Read,Edit,Write,Glob,Grep` et `--permission-mode acceptEdits`; aucun outil de commande ou réseau n’est nommé. Cette permission vaut pour l’implémentation et les corrections de cette exécution seulement. Orcheflow ne montre pas encore de diff. Les politiques administrées, limites Windows et capacités résiduelles restent applicables ou non observables selon l’installation.
+Sans permission d’écriture, l’équipe produit une réponse ou une proposition. Ni le choix d’un projet, ni un message, ni l’historique n’accordent cette permission. Pour une mission de réalisation, Claude reçoit `--restricted`, `--safe-mode`, `--strict-mcp-config`, les outils `Read,Edit,Write,Glob,Grep` et `--permission-mode acceptEdits` ; Codex reçoit `--sandbox workspace-write`. Aucun outil de commande ou réseau n’est nommé. Les politiques administrées, limites Windows et capacités résiduelles restent applicables ou non observables selon l’installation.
+
+## Passer du web au terminal
+
+Chaque demande à l’équipe est une **session**, enregistrée par Orcheflow dans `%USERPROFILE%\.orcheflow\sessions\<identifiant>`. Le web et le terminal lisent la même session et les mêmes permissions. Pour un autre emplacement, définissez `ORCHEFLOW_HOME` avec la même valeur pour les deux.
+
+La session garde la demande, le dossier, les agents et leur fournisseur, les décisions, les missions, les vérifications, le diff et l’état de chaque fichier. Elle contient aussi le contenu des fichiers proposés. Rien n’est supprimé automatiquement : pour effacer une session, supprimez son dossier.
+
+Depuis le dossier d’Orcheflow, en remplaçant le chemin par celui de votre projet :
+
+```powershell
+npm.cmd run team -- list --project "C:\chemin\du\projet"
+npm.cmd run team -- show <session>
+npm.cmd run team -- checks <session>
+npm.cmd run team -- diff <session>
+npm.cmd run team -- apply <session> chemin/du/fichier.js
+npm.cmd run team -- resume <session>
+npm.cmd run team -- start "Votre demande" --project "C:\chemin\du\projet"
+```
+
+Le début de l’identifiant suffit. `refuse` refuse ce qui n’est pas appliqué, `permissions` affiche ou change les permissions du dossier, et `help` donne toutes les options. Dans le terminal, l’équipe compte un agent, **Développeur Full Stack**, confié à la première CLI disponible ou à celle de `--provider`. Une reprise garde les agents de la session. `npm.cmd start -- "Votre tâche"` ne change pas.
+
+- **Consulter** ne relance ni modèle, ni test, et reste possible pendant qu’une autre fenêtre travaille. Écrire attend la fin de son travail.
+- **Un arrêt brutal** laisse la mission en cours **interrompue**. Ce que l’agent écrivait depuis le dernier enregistrement, fait après chaque mission et chaque vérification, est perdu. **Reprendre** repart d’une nouvelle copie, sans refaire l’analyse ni le test déjà établis.
+- **Un fichier déjà appliqué** n’est jamais réécrit, même si vous l’avez modifié depuis. Un fichier que vous avez modifié avant la reprise garde votre version, qui devient le nouveau départ.
+- Dans le web, une session commencée ailleurs figure sous **Autres sessions de ce poste**, dans la barre latérale. L’ouvrir crée une conversation, et un projet si aucun ne correspond à ce dossier. Supprimer une conversation ne supprime pas sa session.
+
+Pour essayer ce parcours sans appeler de modèle, préparez une copie de la démo puis lancez l’interface avec des agents simulés, qui écrivent de vrais fichiers :
+
+```powershell
+node demos/persistence-bug/prepare.js "$env:TEMP\orcheflow-relais"
+$env:ORCHEFLOW_PROJECTS = @{ Liste = "$env:TEMP\orcheflow-relais" } | ConvertTo-Json -Compress
+$env:ORCHEFLOW_UI_PORT = "4190"
+npm.cmd run ui -- --demo-bug
+```
 
 ## Conversations enregistrées et dossiers
 
-Les conversations et les projets sont automatiquement conservés dans `localStorage` du navigateur sur cette machine, sous des clés distinctes de la configuration. Chaque entrée garde son titre (dérivé de la première demande, sans appel de modèle), ses dates, son mode et ses réglages, son dossier, ses tours, les réponses et productions intermédiaires reçues, les questions/réponses, les résultats et les états d’exécution. La liste est triée par dernière activité et peut être filtrée. Les titres s’affichent sur deux lignes au plus, sans marques Markdown; les boutons ✎ et ✕ à droite de chaque titre renomment ou suppriment la conversation. Supprimer une conversation ne touche jamais au dossier de projet. Le stockage est propre au profil du navigateur; vider les données du site ou une limite de quota peut le supprimer ou empêcher de nouvelles sauvegardes. Aucun secret d’authentification n’est stocké.
+Les conversations et les projets sont automatiquement conservés dans `localStorage` du navigateur sur cette machine, sous des clés distinctes de la configuration. Chaque entrée garde son titre (dérivé de la première demande, sans appel de modèle), ses dates, ses réglages, son dossier, ses tours, les réponses et productions intermédiaires reçues, les questions/réponses, les résultats et les états d’exécution. La liste est triée par dernière activité et peut être filtrée. Les titres s’affichent sur deux lignes au plus, sans marques Markdown; les boutons ✎ et ✕ à droite de chaque titre renomment ou suppriment la conversation. Supprimer une conversation ne touche jamais au dossier de projet. Le stockage est propre au profil du navigateur; vider les données du site ou une limite de quota peut le supprimer ou empêcher de nouvelles sauvegardes. Aucun secret d’authentification n’est stocké.
 
 Après un redémarrage, les dossiers associés sont réenregistrés par leur chemin local. Si un dossier n’existe plus, la conversation reste consultable, son envoi est bloqué et l’interface propose de choisir un dossier accessible. Une exécution sauvegardée comme active au moment de la fermeture devient **interrompue** au prochain chargement; elle n’est jamais relancée automatiquement. Les échanges précédents sont réutilisés sous forme bornée (jusqu’aux trois derniers tours); les productions intermédiaires restent consultables dans la conversation, sans être toutes répétées aux agents.
 
 Le bandeau affiche le chemin complet de travail de la conversation. Le panneau **Fichiers du dossier** liste les dossiers et fichiers, développe les sous-dossiers à la demande, fournit le fil d’Ariane, et peut changer le dossier courant vers un sous-dossier. **Nouveau dossier** ne crée qu’un seul sous-dossier au niveau courant. **Ouvrir le dossier** lance l’Explorateur Windows. Le panneau peut être replié. Une comparaison bornée de l’arborescence avant et après chaque exécution affiche les fichiers ajoutés ou dont la taille/date a changé; une modification système externe se voit avec **Actualiser**.
 
-Les API de fichiers n’acceptent que des chemins relatifs à la racine enregistrée. Le serveur résout les chemins canoniques et refuse les sorties de cette racine, y compris via un lien symbolique ou une jonction; les liens ne sont pas parcourus dans l’arborescence. Les noms de dossiers créés sont validés pour Windows. Les CLI reçoivent comme répertoire de travail le dossier courant de la conversation. Le changement de dossier ne modifie pas les autorisations des agents : la case et confirmation d’écriture existantes restent nécessaires pour Codex, et le mode Produit autonome conserve son consentement existant pour Claude.
+Les API de fichiers n’acceptent que des chemins relatifs à la racine enregistrée. Le serveur résout les chemins canoniques et refuse les sorties de cette racine, y compris via un lien symbolique ou une jonction; les liens ne sont pas parcourus dans l’arborescence. Les noms de dossiers créés sont validés pour Windows. Les CLI reçoivent comme répertoire de travail le dossier courant de la conversation. Travailler dans un sous-dossier ne modifie pas les permissions du projet ; changer le dossier principal les retire.

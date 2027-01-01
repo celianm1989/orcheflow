@@ -100,18 +100,13 @@ test("migration : reprend les rôles et modèles, garde l'historique et ne recom
     { id: "s2", name: "Mode choisi", settings: { mode: "workflow" } },
     { id: "s3", name: "Déjà vide", agents: [] },
   ];
-  const turns = [{ message: "Ancienne demande", mode: "dialogue", result: { final: "Réponse" } }];
-  const threads = [{ id: "t1", spaceId: "s1", turns: structuredClone(turns) }, { id: "t2", turns: structuredClone(turns) }, { id: "t3", spaceId: "s1", turns: [] }];
-  assert.equal(migrateTeams(config, spaces, threads, now, newId), true);
+  assert.equal(migrateTeams(config, spaces, now, newId), true);
   assert.deepEqual(spaces[0].agents.map(({ name, provider, model, roleId, active, projectId }) => [name, provider, model, roleId, active, projectId]), [
     ["Codex", "Codex", "", role("Product Owner"), true, "s1"], ["Claude", "Claude", "opus", role("QA Engineer"), true, "s1"]]);
-  assert.deepEqual([spaces[0].memory, spaces[0].settings.mode, spaces[1].settings.mode, spaces[2].agents.length], ["Mémoire", "team", "workflow", 0]);
-  // Les conversations commencées gardent leur mode ; une conversation indépendante n'est pas touchée.
-  assert.deepEqual(threads.map(({ settings }) => settings?.mode), ["dialogue", undefined, undefined]);
-  assert.deepEqual([threads[0].turns, threads[1]], [turns, { id: "t2", turns }]);
-  const saved = structuredClone([spaces, threads]);
-  assert.equal(migrateTeams(config, spaces, threads, now, newId), false);
-  assert.deepEqual([spaces, threads], saved);
+  assert.deepEqual([spaces[0].memory, spaces[1].agents.length, spaces[2].agents.length], ["Mémoire", 2, 0]);
+  const saved = structuredClone(spaces);
+  assert.equal(migrateTeams(config, spaces, now, newId), false);
+  assert.deepEqual(spaces, saved);
 });
 
 test("persistance : équipe, participants et suivi survivent au rechargement", () => {
@@ -136,9 +131,9 @@ test("rôle ou modèle remplacé : les agents suivent, l'historique garde sa cop
   const thread = { id: "t1", spaceId: "s1", turns: [{ agents: { a: { name: "Alice", role: "QA Engineer", instructions: "Profil d'origine" } } }] };
   const before = structuredClone(thread);
   const previousAgents = state.space.agents;
-  assert.deepEqual(usageOf(state.config, [state.space], [thread], "roleIds", role("QA Engineer")).agents.map(({ agent }) => agent.name), ["Alice"]);
-  replaceUsage(state.config, [state.space], [thread], "roleIds", role("QA Engineer"), role("Code Reviewer"));
-  replaceUsage(state.config, [state.space], [thread], "models", "opus", undefined, "Claude");
+  assert.deepEqual(usageOf(state.config, [state.space], "roleIds", role("QA Engineer")).agents.map(({ agent }) => agent.name), ["Alice"]);
+  replaceUsage(state.config, [state.space], "roleIds", role("QA Engineer"), role("Code Reviewer"));
+  replaceUsage(state.config, [state.space], "models", "opus", undefined, "Claude");
   assert.deepEqual(state.space.agents.map(({ roleId, model }) => [roleId, model]), [[role("Code Reviewer"), ""], [role("Tech Lead"), "sonnet"]]);
   // L'ancien tableau reste intact : il permet d'annuler si l'enregistrement échoue.
   assert.equal(previousAgents[0].roleId, role("QA Engineer"));
@@ -160,4 +155,12 @@ test("reprise : proposée pour une réalisation inachevée, même arrêtée avan
   assert.deepEqual(resumePayload(turn), { requestKind: "build", items: turn.team.items, changedFiles: ["a.js"], decisions: [] });
   for (const other of [undefined, { ...turn, state: "running" }, { ...turn, result: { status: "succeeded" } }, { ...turn, projectLockRetained: true }, { ...turn, mode: "dialogue" },
     { ...turn, team: { ...turn.team, requestKind: "information" } }, { ...turn, team: { ...turn.team, items: [] } }]) assert.equal(canResume(other), false);
+});
+
+test("reprise d'un bug : la copie de travail suit, sauf si la proposition est refusée", () => {
+  const turn = { mode: "team", state: "partial", team: { requestKind: "bugfix", items: [{ id: "E1" }], proposalId: "p1" }, result: { status: "partial", items: [], changedFiles: ["a.js"], proposal: { id: "p1", refused: false } } };
+  assert.equal(canResume(turn), true);
+  assert.equal(resumePayload(turn).proposalId, "p1");
+  turn.result.proposal.refused = true;
+  assert.equal(canResume(turn), false);
 });

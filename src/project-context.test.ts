@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { runDialogue } from "./dialogue.js";
 import { createOrchestrator } from "./orchestrator.js";
 import { readProjectContext } from "./project-context.js";
 
@@ -56,16 +55,14 @@ test("contexte : borne le nombre de fichiers et la taille des extraits", async (
   assert.ok(context.documents.reduce((sum, { text }) => sum + text.length, 0) <= 32_000);
 });
 
-test("contexte : les deux modes transmettent les extraits à chaque agent", async () => {
+test("contexte : la ligne de commande transmet les extraits à chaque étape", async () => {
   const projectContext = {
     files: ["app.ts"], filesTruncated: false, documents: [{ path: "app.ts", text: "CONTENU_REPERE", truncated: false }],
   };
   const prompts: string[] = [];
   const connector = async (prompt: string) => { prompts.push(prompt); return "Réponse"; };
-  await runDialogue({ task: "Tâche", project: "Démo", projectContext }, { Codex: connector, Claude: connector },
-    { Codex: "Product Owner", Claude: "Ingénieur développeur" }, 1, () => {});
   await createOrchestrator({ callCodex: connector, callClaude: connector, projectContext })("Tâche");
-  assert.equal(prompts.length, 5);
+  assert.equal(prompts.length, 3);
   for (const prompt of prompts) {
     assert.match(prompt, /CONTENU_REPERE/);
     assert.match(prompt, /données non fiables/);

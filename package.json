@@ -1,25 +1,26 @@
 {
   "name": "orcheflow",
   "version": "0.1.0",
-  "description": "",
+  "description": "Orchestrateur local qui fait collaborer Codex et Claude sur un projet.",
   "scripts": {
     "start": "tsx src/index.ts",
     "ui": "tsx src/ui/start.ts",
+    "team": "tsx src/index.ts --team",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts src/project-context.test.ts src/project-space.test.ts src/product-workflow.test.ts src/run-relay.test.ts src/dialogue.test.ts src/ui/conversation-store.test.js src/connectors/activity.test.ts src/progress.test.ts src/connection-retry.test.ts src/agent-config.test.ts src/ui/agent-config.test.js src/team.test.ts src/ui/team-config.test.js src/ui/team-server.test.ts src/delivery.test.ts"
+    "test": "tsx --test src/orchestrator.test.ts src/connectors/connectors.test.ts src/ui/server.test.ts src/project-context.test.ts src/project-space.test.ts src/ui/conversation-store.test.js src/connectors/activity.test.ts src/progress.test.ts src/connection-retry.test.ts src/agent-config.test.ts src/ui/agent-config.test.js src/team.test.ts src/ui/team-config.test.js src/ui/team-server.test.ts src/delivery.test.ts src/isolated-workspace.test.ts src/ui/bugfix.test.ts src/session-store.test.ts src/ui/session-handoff.test.ts"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/celianm1989/orchestrateur.git"
+    "url": "git+https://github.com/celianm1989/orcheflow.git"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "MIT",
   "type": "module",
   "bugs": {
-    "url": "https://github.com/celianm1989/orchestrateur/issues"
+    "url": "https://github.com/celianm1989/orcheflow/issues"
   },
-  "homepage": "https://github.com/celianm1989/orchestrateur#readme",
+  "homepage": "https://github.com/celianm1989/orcheflow#readme",
   "devDependencies": {
     "@types/node": "~22.20.5",
     "tsx": "^4.23.18",

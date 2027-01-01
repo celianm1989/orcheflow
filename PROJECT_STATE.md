@@ -1,10 +1,10 @@
 # Orcheflow — État du projet
 
-Dernière mise à jour le 31 décembre 2026. Version 0.1.0.
+Dernière mise à jour le 1er janvier 2027. Version 0.1.0.
 
 ## Étape actuelle
 
-**Équipes d’agents par projet, configuration des agents et espaces de travail par projet implémentés** (sections en fin de document). **Historique local et explorateur de projet implémentés.** Les conversations et leur état sont persistés dans le profil navigateur; chaque conversation conserve son dossier et ses réglages. L’interface expose un explorateur rétractable, un fil d’Ariane et des routes serveur confinées au chemin canonique autorisé. Le mode Produit autonome et le dialogue autonome précédents sont conservés.
+**Équipes d’agents par projet, configuration des agents et espaces de travail par projet implémentés** (sections en fin de document). **Historique local et explorateur de projet implémentés.** Les conversations et leur état sont persistés dans le profil navigateur; chaque conversation conserve son dossier et ses réglages. L’interface expose un explorateur rétractable, un fil d’Ariane et des routes serveur confinées au chemin canonique autorisé. L’équipe du projet est désormais le seul mode de collaboration de l’interface (dernière section). Les sections antérieures décrivent parfois des modes retirés.
 
 ## Étapes validées
 
@@ -28,15 +28,9 @@ Dernière mise à jour le 31 décembre 2026. Version 0.1.0.
 - L'observabilité locale est optionnelle. `onEvent` fournit des événements typés corrélés par `runId`. `ORCHEFLOW_OBSERVABILITY=1` les écrit en JSON sur stderr. Les événements décrivent les étapes et relances sans inclure les prompts, productions ou causes d'erreur brutes.
 - `ORCHEFLOW_EXECUTION_REPORT=1` écrit un rapport JSON de fin sur stderr. Il résume l'issue, les durées locales, les étapes atteintes et les appels de connecteurs, en distinguant les relances lancées des relances seulement planifiées.
 - Le [POC web local](docs/ui.md) expose la conversation et les rôles sans dépendance de frontend. Les projets sont enregistrés via une liste locale. Les CLI sont lancées sans shell dans le projet choisi pour ce mode.
-- Le mode Dialogue alterne Codex et Claude sur le projet sélectionné. Les rôles viennent de la bibliothèque globale, le nombre d'allers-retours est borné et chaque réponse est diffusée à l'interface dès la fin du tour.
-- Orcheflow lit une sélection bornée du projet choisi et la transmet aux agents dans ses modes textuels. Claude reste sans outil dans Dialogue et le workflow. Codex peut écrire seulement après autorisation de tour dans Dialogue. L’épuisement des crédits Codex est signalé par `QUOTA_EXHAUSTED`.
+- Orcheflow lit une sélection bornée du projet choisi et la transmet aux agents. L’épuisement des crédits Codex est signalé par `QUOTA_EXHAUSTED`.
 - Le bouton **Choisir un dossier…** utilise le sélecteur Windows et ajoute le projet à la session locale. Les rôles et modèles sont décrits dans la section « Configuration des agents ».
-- Codex reste en `read-only` par défaut. Une case et une confirmation demandent à l'utilisateur l'autorisation d'écriture pour le premier appel Codex du dialogue sur le projet sélectionné. L'appel utilise `workspace-write` sans ajouter de répertoire; les appels suivants, Claude, et le workflow en trois étapes restent en lecture seule. La consigne du premier appel demande une modification et une liste des fichiers touchés.
-- Un verrou en mémoire par chemin canonique interdit deux exécutions concurrentes sur le même projet. Les projets distincts restent indépendants. Une erreur de démarrage ou une fermeture confirmée libère le verrou. Un arrêt Codex autorisé non confirmé conserve le verrou jusqu'au redémarrage du serveur et arrête le dialogue avant Claude.
-- Le mode **Produit autonome** demande une seule confirmation d’écriture Claude par exécution. Codex cadre et revoit en lecture seule. Claude utilise `--safe-mode --restricted --strict-mcp-config`, les outils de fichiers `Read,Edit,Write,Glob,Grep` et `acceptEdits`, sans Bash ni outil réseau nommé. `maxCycles` est borné entre 0 et 3 (défaut 2).
-- En mode Produit autonome, Orcheflow lance uniquement les scripts déjà déclarés `test`, `typecheck`, `build`, séquentiellement, au plus 180 s par script. Pas d’installation de dépendance ni de commande provenant du modèle. La sortie est bornée à 2 000 caractères, avec redaction partielle, et fournie au reviewer. Les scripts npm du workspace peuvent toujours exécuter du code arbitraire sous le compte de l’utilisateur.
-- Le workflow produit un cadrage JSON, un rapport structuré de critères et preuves, un total d’appels, les vérifications disponibles et les limites. Il groupe les retours bloquants, ignore les suggestions facultatives, stoppe sur non-progrès et ne relance aucun appel fournisseur automatiquement.
-
+- Un verrou en mémoire par chemin canonique interdit deux exécutions concurrentes sur le même projet. Les projets distincts restent indépendants. Une erreur de démarrage ou une fermeture confirmée libère le verrou. Un arrêt non confirmé d’un agent autorisé à écrire conserve le verrou jusqu'au redémarrage du serveur et arrête la demande.
 ## Vérifications
 
 - Avant 5.4 · Les **43 tests existants** ont réussi lors d'une exécution autorisée hors sandbox.
@@ -213,3 +207,37 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - Essai réel du 1er janvier 2027, arrêté après 3 appels : Codex a bien analysé la demande et la question de permission a fonctionné, mais Claude n’a rien pu écrire. Cause, reproduite avec une fausse API locale : Orcheflow avait été lancé depuis une session Claude Code, dont l’environnement ramène `acceptEdits` à `default`. Un avertissement s’affiche désormais au démarrage, et le contrôle attend qu’un fichier existe. Second essai le même jour, lancé par Celia depuis son terminal : les vrais agents ont livré une application Next.js ; installation, tests, typecheck, build et démarrage réussissent sur une copie contrôlée séparément.
 - Vérifications : 228 tests simulés réussis, 0 échec ; typecheck réussi. Essai dans le navigateur avec des agents simulés et un vrai projet Next.js 16.5.3 hors OneDrive : question de permission, installation, build en échec, correction, build et démarrage réussis en 5 appels ; saisie testée dans l’application ; refus d’écriture puis reprise.
 - Limites : qualité avec de vrais agents constatée sur une seule demande ; interactions dans la page non testées automatiquement ; seuls les projets npm sont installés et démarrés ; les scripts ne sont pas isolés ; `npm install` peut échouer sous OneDrive (une relance, puis un conseil) ; le mode Produit autonome n’installe et ne démarre toujours rien.
+
+## Correction de bug vérifiée et application choisie (jalon 1) — 1er janvier 2027
+
+- Parcours : symptôme sans nom de fichier, recherche en lecture seule, test qui échoue pour la raison attendue, correction, même test relancé, scripts du projet, revue, puis diff à appliquer fichier par fichier ou à refuser.
+- `src/isolated-workspace.ts` : copie du dépôt dans `%TEMP%`, diff, détection de conflit, application. `/api/proposal` : décisions, enregistrées depuis le jalon 2.
+- `src/project-context.ts` : recherche et lecture bornées. `src/project-checks.ts` : test ciblé et garde-fous d’exécution, avec `src/network-guard.cjs`.
+- Un seul abonnement suffit au mode Équipe (`ORCHEFLOW_PROVIDERS`, ou une seule CLI installée).
+- `demos/persistence-bug` crée une copie défectueuse de la démo, sans toucher à l’originale.
+- Essai réel avec Codex seul : bug reproduit et corrigé en 7 appels et 95 s, les deux fichiers appliqués, puis 11 tests réussis dans le dossier. Essai réel avec Claude seul, lancé depuis une session Claude Code : cause trouvée, mais toute écriture refusée par les permissions héritées. À refaire depuis un terminal ordinaire.
+- Limites : garde-fous et non bac à sable (navigateur et `npm install` non confinés) ; projets Next.js ou Vite non essayés avec les nouveaux garde-fous ; vitest et jest pris en charge mais non essayés.
+
+## Reprise entre le web et le terminal (jalon 2) — 1er janvier 2027
+
+- Une demande d’équipe est une session durable, commune au web et au terminal. Son identifiant est aussi celui de sa proposition.
+- `src/session-store.ts` : stockage dans `~/.orcheflow`, rapprochement avec l’état réel du dossier, application et refus. `src/project-lock.ts` : verrou entre processus par canal nommé Windows. `src/team-session.ts` : exécution et reprise, utilisées par les deux interfaces. `src/agents-setup.ts` : CLI ou agents simulés.
+- `src/team-cli.ts` : `npm.cmd run team -- <commande>`. `npm start` garde son comportement.
+- `--demo-bug` : agents simulés qui écrivent de vrais fichiers dans la copie créée par `demos/persistence-bug/prepare.js`.
+- Vérifications : 260 tests simulés réussis, 0 échec ; typecheck réussi. `src/ui/session-handoff.test.ts` lance le vrai serveur et le vrai terminal dans des processus séparés et les tue entre les étapes. Parcours web → terminal → web et ouverture d’une session du terminal vérifiés dans un navigateur. Aucun appel LLM réel.
+- Limites : aucune suppression automatique des sessions ; dépendances npm réinstallées à la reprise ; verrou non testé hors de Windows ; une modification faite dans l’instant qui précède l’écriture d’un fichier n’est pas détectée ; passage d’une interface à l’autre non essayé avec de vrais agents.
+
+## Un seul mode de collaboration — 1er janvier 2027
+
+- L’interface ne propose plus que **Équipe du projet · orchestration autonome**. Le serveur refuse les anciens modes avant tout appel.
+- Retirés avec leur code : Dialogue, Dialogue autonome, Proposition, critique et révision dans le web, Produit autonome et son fichier de relais, rôles et modèles par conversation, autorisation d’écriture pour un tour. `src/product-workflow.ts` et `src/run-relay.ts` sont supprimés ; `src/file-snapshot.ts` garde le relevé des fichiers utilisé par l’équipe.
+- Les conversations des anciens modes restent lisibles. Une conversation indépendante rejoint, à l’envoi, le projet de son dossier, créé au besoin sans permission d’écriture.
+- `npm start` (Generator–Critic–Reviser) et `npm run team` ne changent pas.
+- Vérifications : 218 tests simulés réussis, 0 échec ; typecheck réussi. Les tests propres aux modes retirés ont été supprimés. Dans un navigateur, avec des agents simulés : lecture d’une conversation de chaque ancien mode, puis envoi depuis deux conversations indépendantes. Aucun appel LLM réel.
+
+## Rôle Rédacteur LinkedIn — 1er janvier 2027
+
+- 23e rôle prédéfini, `redacteur-linkedin`. Il rédige un post à copier ; Orcheflow ne publie rien sur LinkedIn.
+- La bibliothèque retient les rôles prédéfinis déjà reçus (`presetIds`). Un nouveau rôle s’ajoute donc une fois à une bibliothèque existante ; un rôle supprimé ne revient pas.
+- Vérifications : 221 tests simulés et typecheck réussis ; un test de fermeture de processus Windows a échoué sous charge, puis réussi seul. Ajout à une bibliothèque déjà enregistrée vérifié dans un navigateur. Aucun appel LLM réel.
+- Limites : qualité des posts non essayée avec de vrais agents. Une demande comme « Crée le post du projet X » est prise pour une réalisation de fichiers ; « Rédige un post… » ne l’est pas.

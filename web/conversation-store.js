@@ -105,10 +105,16 @@ export const CONFIG_STORAGE_KEY = "orcheflow.config.v1";
 export const providers = ["Codex", "Claude"];
 export const roleLimits = { name: 80, category: 60, description: 300, instructions: 8_000 };
 
+/** Rôles fournis avant que la bibliothèque retienne ceux qu'elle a déjà reçus. Leur absence signale une suppression. */
+const firstPresetIds = ("product-owner product-manager business-analyst ux-designer ui-designer directeur-artistique tech-lead architecte-logiciel " +
+  "developpeur-frontend developpeur-backend developpeur-full-stack code-reviewer ai-engineer prompt-engineer ai-evaluator qa-engineer " +
+  "qa-automation-engineer security-engineer enseignant ingenieur-pedagogique technical-writer assistant-polyvalent").split(" ");
+
 /** Première ouverture : ensuite, seule la copie enregistrée compte, un rôle supprimé ne revient donc pas. */
 export function createConfig(defaultRoles, now) {
   return {
     roles: defaultRoles.map((role) => ({ ...role, createdAt: now, updatedAt: now })),
+    presetIds: defaultRoles.map(({ id }) => id),
     models: {
       Codex: [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol" }],
       // Alias documentés par Claude Code, dont la CLI ne sait pas lister les modèles.
@@ -139,11 +145,19 @@ export function saveConfig(storage, config) {
 /** Un rôle fourni par Orcheflow que l'utilisateur n'a jamais enregistré garde ses deux dates identiques. */
 const untouched = (role) => role.createdAt === role.updatedAt;
 
-/** Donne aux rôles prédéfinis non modifiés leur dernière version. Renvoie true si la bibliothèque a changé. */
-export function refreshDefaultRoles(config, defaultRoles) {
+/** Ajoute les rôles prédéfinis jamais reçus et met à jour ceux qui n'ont pas été modifiés. Renvoie true si la bibliothèque a changé. */
+export function refreshDefaultRoles(config, defaultRoles, now = new Date().toISOString()) {
   let changed = false;
+  const known = new Set(config.presetIds ?? firstPresetIds);
   for (const preset of defaultRoles) {
     const role = config.roles.find((item) => item.id === preset.id);
+    if (!known.has(preset.id)) {
+      known.add(preset.id);
+      config.presetIds = [...known];
+      changed = true;
+      // Deux rôles ne portent pas le même nom : celui de l'utilisateur reste seul.
+      if (!role && !config.roles.some((item) => fold(item.name) === fold(preset.name))) config.roles.push({ ...preset, createdAt: now, updatedAt: now });
+    }
     if (!role || !untouched(role) || Object.keys(preset).every((key) => role[key] === preset[key])) continue;
     Object.assign(role, preset);
     changed = true;
@@ -291,21 +305,13 @@ export function defaultTeam(config, space, now, newId) {
   });
 }
 
-/**
- * Donne une équipe aux projets qui n'en ont pas encore. Une conversation déjà commencée garde le mode qu'elle utilisait ;
- * seules les nouvelles passent au mode Équipe, sauf si un mode a été choisi pour le projet ou pour Orcheflow.
- */
-export function migrateTeams(config, spaces, conversations, now, newId) {
+/** Donne une équipe aux projets qui n'en ont pas encore. Un mode enregistré par une ancienne version est ignoré. */
+export function migrateTeams(config, spaces, now, newId) {
   let changed = false;
   for (const space of spaces) {
     if (Array.isArray(space.agents)) continue;
     space.agents = defaultTeam(config, space, now, newId);
     changed = true;
-    if (space.settings?.mode !== undefined || config.defaults.mode !== undefined) continue;
-    for (const thread of conversations) {
-      if (thread.spaceId === space.id && thread.turns.length && thread.settings?.mode === undefined) thread.settings = { ...thread.settings, mode: "dialogue" };
-    }
-    space.settings = { ...space.settings, mode: "team" };
   }
   return changed;
 }
@@ -336,7 +342,7 @@ export function removeAgent(space, conversations, agentId) {
 }
 
 export const permissionKeys = ["write", "install", "commands"];
-const sameFolder = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
+export const sameFolder = (a, b) => String(a).toLowerCase() === String(b).toLowerCase();
 /** Permissions accordées à l'équipe d'un projet. Elles valent pour un seul dossier : en changer les retire. */
 export function permissionsFor(space, root) {
   const granted = space?.permissions;
@@ -345,13 +351,42 @@ export function permissionsFor(space, root) {
   return Object.fromEntries(permissionKeys.map((key) => [key, valid && granted[key] === true]));
 }
 
+/** Session Orcheflow d'un tour. Avant les sessions, seul l'identifiant de la proposition, qui est le même, était gardé. */
+export const sessionIdOf = (turn) => turn?.sessionId ?? turn?.team?.proposalId;
+
+/** Dernier tour de chaque session : une reprise ajoute un tour, et lui seul suit l'état enregistré. */
+export function sessionTurns(thread) {
+  const turns = new Map();
+  for (const turn of thread?.turns ?? []) if (turn.mode === "team" && sessionIdOf(turn)) turns.set(sessionIdOf(turn), turn);
+  return turns;
+}
+
+/** Recopie dans un tour l'état enregistré par Orcheflow. Ce que le navigateur est seul à connaître est gardé. */
+export function applySession(turn, session) {
+  const agents = { ...turn.team?.agents };
+  for (const { agent } of session.missions) agents[agent.id] = agent.name;
+  Object.assign(turn, {
+    mode: "team", message: turn.message ?? session.message, exchanges: turn.exchanges ?? [], sessionId: session.id, sessionRevision: session.revision, origin: session.origin,
+    startedAt: turn.startedAt ?? session.createdAt, maxCalls: session.maxCalls, maxCycles: session.maxCycles, state: session.state,
+    team: { ...turn.team, canWrite: session.permissions.write, requestKind: session.requestKind, items: session.items, missions: session.missions, changedFiles: session.changedFiles, agents, colors: turn.team?.colors ?? {} },
+  });
+  if (session.state === "running") delete turn.completedAt; else turn.completedAt = session.updatedAt;
+  if (session.result) turn.result = session.result; else delete turn.result;
+  const error = session.error ?? (session.state === "interrupted" ? "Ce travail a été interrompu. Ce qui était terminé est conservé." : undefined);
+  if (error) turn.error = error; else delete turn.error;
+  return turn;
+}
+
 /** Une réalisation inachevée se reprend à partir de ses éléments, sans nouvelle analyse. */
 export function canResume(turn) {
-  return turn?.mode === "team" && turn.state !== "running" && !turn.projectLockRetained && ["build", "mixed"].includes(turn.team?.requestKind) &&
-    turn.team.items.length > 0 && turn.result?.status !== "succeeded";
+  // Une session enregistrée se reprend même si l'arrêt a précédé la fin de l'analyse.
+  if (turn?.mode === "team" && turn.sessionId && ["interrupted", "failed"].includes(turn.state) && !turn.projectLockRetained && !turn.result?.proposal?.refused) return true;
+  return turn?.mode === "team" && turn.state !== "running" && !turn.projectLockRetained && ["build", "mixed", "bugfix"].includes(turn.team?.requestKind) &&
+    turn.team.items?.length > 0 && turn.result?.status !== "succeeded" && !turn.result?.proposal?.refused;
 }
 export function resumePayload({ team, result }) {
-  return { requestKind: team.requestKind, items: result?.items ?? team.items, changedFiles: result?.changedFiles ?? team.changedFiles ?? [], decisions: result?.decisions ?? [] };
+  return { requestKind: team.requestKind, items: result?.items ?? team.items, changedFiles: result?.changedFiles ?? team.changedFiles ?? [], decisions: result?.decisions ?? [],
+    ...(team.proposalId ? { proposalId: team.proposalId } : {}) };
 }
 
 /** Configuration envoyée au serveur, qui la valide à nouveau. */
@@ -367,25 +402,18 @@ const agentUses = (agent, field, value, provider) => agent[agentField[field]] ==
 const uses = (settings, field, value, only) => providers.some((provider) => (!only || provider === only) && settings?.[field]?.[provider] === value);
 
 /** Où un rôle (`roleIds`) ou un modèle (`models`) est explicitement choisi. */
-export function usageOf(config, spaces, conversations, field, value, provider) {
+export function usageOf(config, spaces, field, value, provider) {
   return {
     defaults: uses(config.defaults, field, value, provider),
-    projects: spaces.filter((space) => uses(space.settings, field, value, provider)),
-    conversations: conversations.filter((thread) => uses(thread.settings, field, value, provider)),
     agents: spaces.flatMap((space) => (space.agents ?? []).filter((agent) => agentUses(agent, field, value, provider)).map((agent) => ({ space, agent }))),
   };
 }
 
 /** Remplace partout un rôle ou un modèle choisi. L'historique des exécutions garde sa propre copie. */
-export function replaceUsage(config, spaces, conversations, field, value, next, provider) {
+export function replaceUsage(config, spaces, field, value, next, provider) {
   for (const space of spaces) {
     // Un nouveau tableau, pour pouvoir revenir à l'ancien si l'enregistrement échoue.
     space.agents = space.agents?.map((agent) => agentUses(agent, field, value, provider) ? { ...agent, [agentField[field]]: next ?? "" } : agent);
-  }
-  for (const owner of [...spaces, ...conversations]) {
-    for (const name of provider ? [provider] : providers) {
-      if (uses(owner.settings, field, value, name)) owner.settings = chooseAgentSetting(owner.settings, field, name, next);
-    }
   }
   for (const name of provider ? [provider] : providers) {
     if (uses(config.defaults, field, value, name)) config.defaults = chooseAgentSetting(config.defaults, field, name, next ?? "");

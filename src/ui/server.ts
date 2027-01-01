@@ -1,33 +1,28 @@
-import { retryLostCalls } from "../connection-retry.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, lstat, readFile } from "node:fs/promises";
+import { mkdir, readdir, lstat, readFile, rm } from "node:fs/promises";
 import { realpathSync, statSync } from "node:fs";
-import { basename, isAbsolute, parse, relative, resolve, sep } from "node:path";
-import { classifyError, formatError, isRecord, type Provider, type Stage } from "../errors.js";
-import { createOrchestrator } from "../orchestrator.js";
-import { modelPattern, parseModels, parseRole, type AgentModels, type AgentRole } from "../agent-role.js";
+import { tmpdir } from "node:os";
+import { basename, isAbsolute, join, parse, relative, resolve, sep } from "node:path";
+import { classifyError, formatError, isRecord, type Provider } from "../errors.js";
+import { modelPattern } from "../agent-role.js";
 import { defaultRoles } from "../default-roles.js";
 import type { ListedModel } from "../connectors/codex-models.js";
-import { collectExecutionReport } from "../execution-report.js";
-import { runAutonomousDialogue, runDialogue, type AgentAccessMode, type DialogueAnswer, type DialogueQuestion } from "../dialogue.js";
-import { readProjectContext, sensitiveName } from "../project-context.js";
-import { parseSpace, selectSpace } from "../project-space.js";
-import { runAutonomousProduct, type ProductStatus } from "../product-workflow.js";
-import { createRunRelay, relayDirectory } from "../run-relay.js";
-import { runTeam } from "../team.js";
-import { parsePermissions, parseResume, parseTeam, type TeamAgent } from "../team-plan.js";
-import type { AgentActivity } from "../connectors/activity.js";
-import type { DebugEvent } from "../connectors/debug.js";
+import type { DialogueAnswer, DialogueQuestion } from "../dialogue.js";
+import { sensitiveName } from "../project-context.js";
+import { parseSpace } from "../project-space.js";
+import { relayDirectory } from "../file-snapshot.js";
+import type { Connect, WorkProject } from "../agent-link.js";
+import { acquireProjectLock, busyMessage, projectKey, type ProjectLock } from "../project-lock.js";
+import { createSessionStore, proposalView, SessionBusy, sessionSummary, SessionUnavailable, sessionView, type SessionStore } from "../session-store.js";
+import { runTeamSession } from "../team-session.js";
+import { parsePermissions, parseResume, parseTeam } from "../team-plan.js";
 import { createNarrator, detectLanguage, type NarratedRecord } from "../progress.js";
 
-type Connector = (prompt: string, signal?: AbortSignal, access?: AgentAccessMode) => Promise<string>;
-export interface UiProject { id: string; name: string; root: string }
-type Connect = (project: UiProject, onUnconfirmedCodexWrite: () => void, onUnconfirmedClaudeWrite: () => void, onActivity: (provider: Provider, activity: AgentActivity) => void, onDebug: (provider: Provider, event: DebugEvent) => void, models: AgentModels) => Record<Provider, Connector>;
+export type UiProject = WorkProject;
 type ListCodexModels = () => Promise<ListedModel[]>;
 type PickFolder = (signal: AbortSignal) => Promise<string | undefined>;
-const stages = ["Generator", "Critic", "Reviser"] as const;
 // Fichiers de référence compris. Seuls les extraits utiles sont ensuite transmis aux agents.
 const limit = 2_000_000;
 type PendingAnswer = { question: DialogueQuestion; resolve: (answer: DialogueAnswer) => void; reject: (error: Error) => void };
@@ -59,17 +54,6 @@ class InvalidRequest extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
-/** Un rôle de la bibliothèque arrive avec ses instructions. Un nom seul vient d'une page chargée avant la bibliothèque. */
-function readRoles(value: unknown): Record<Provider, string | AgentRole> {
-  const read = (role: unknown) => typeof role === "string" ? (role.length <= 120 && role.trim()) || undefined : parseRole(role);
-  const Codex = isRecord(value) ? read(value.Codex) : undefined;
-  const Claude = isRecord(value) ? read(value.Claude) : undefined;
-  if (!Codex || !Claude) throw new InvalidRequest(400, "Chaque agent doit avoir un rôle valide, avec un nom et des instructions.");
-  return { Codex, Claude };
-}
-
-const fullRole = (role?: string | AgentRole) => typeof role === "string" ? undefined : role;
-
 async function readRequest(request: IncomingMessage) {
   if (request.headers["content-type"]?.split(";")[0] !== "application/json") {
     throw new InvalidRequest(415, "Envoyez une requête JSON.");
@@ -92,7 +76,7 @@ async function readRequest(request: IncomingMessage) {
   }
   if (!isRecord(data) || typeof data.projectId !== "string" || typeof data.message !== "string" ||
       !data.message.trim() || data.message.length > 8000) {
-    throw new InvalidRequest(400, "Projet, message ou rôles invalides.");
+    throw new InvalidRequest(400, "Projet ou message invalide.");
   }
   const history = data.history;
   if (!Array.isArray(history) || history.length > 6 || !history.every((entry: unknown) =>
@@ -100,79 +84,37 @@ async function readRequest(request: IncomingMessage) {
     typeof entry.text === "string" && entry.text.length <= 2800)) {
     throw new InvalidRequest(400, "Historique invalide.");
   }
-  if (typeof data.allowCodexWrite !== "boolean") {
-    throw new InvalidRequest(400, "L’autorisation d’écriture Codex doit être explicite.");
-  }
-  const allowProductWrite = data.allowProductWrite === true;
   if (data.workspacePath !== undefined && (typeof data.workspacePath !== "string" || data.workspacePath.length > 2000)) {
     throw new InvalidRequest(400, "Dossier de travail invalide.");
   }
   const space = data.space === undefined ? undefined : parseSpace(data.space);
   if (data.space !== undefined && !space) throw new InvalidRequest(400, "Le contexte du projet est invalide ou trop long.");
-  const models = data.models === undefined ? {} : parseModels(data.models);
-  if (!models) throw new InvalidRequest(400, "Identifiant de modèle invalide.");
-  const base = { models, projectId: data.projectId, space, workspacePath: (data.workspacePath as string | undefined) ?? "", message: data.message.trim(), history, allowCodexWrite: data.allowCodexWrite, allowProductWrite };
-  const roles = data.roles === undefined ? undefined : readRoles(data.roles);
-  // Les modes Produit et Proposition n'acceptent que des rôles complets, avec leurs instructions.
-  const agentRoles = { Codex: fullRole(roles?.Codex), Claude: fullRole(roles?.Claude) };
-  if (data.mode === "dialogue") {
-    if (!roles ||
-        typeof data.rounds !== "number" || !Number.isInteger(data.rounds) || data.rounds < 1 || data.rounds > 3) {
-      throw new InvalidRequest(400, "Le dialogue exige deux rôles et de 1 à 3 allers-retours.");
-    }
-    return { ...base, mode: "dialogue" as const, rounds: data.rounds, roles };
+  if (data.mode !== "team") throw new InvalidRequest(400, "Ce mode de collaboration n’existe plus. Rechargez la page, puis renvoyez votre demande à l’équipe du projet.");
+  const agents = parseTeam(data.agents);
+  if (!agents) throw new InvalidRequest(400, "Équipe invalide : chaque agent doit avoir un nom, un fournisseur, un modèle et un rôle valides.");
+  if (typeof data.maxCalls !== "number" || !Number.isInteger(data.maxCalls) || data.maxCalls < 2 || data.maxCalls > 12 ||
+      typeof data.maxCycles !== "number" || !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > 3) {
+    throw new InvalidRequest(400, "Une équipe exige de 2 à 12 appels et de 0 à 3 cycles de correction.");
   }
-  if (data.mode === "autonomous-dialogue") {
-    if (!roles ||
-        typeof data.maxCalls !== "number" || !Number.isInteger(data.maxCalls) || data.maxCalls < 2 || data.maxCalls > 12 ||
-        allowProductWrite) {
-      throw new InvalidRequest(400, "Le dialogue autonome exige deux rôles, de 2 à 12 appels et n’accepte que l’autorisation d’écriture Codex existante.");
-    }
-    return { ...base, mode: "autonomous-dialogue" as const, maxCalls: data.maxCalls, roles };
+  const permissions = parsePermissions(data.permissions);
+  // Ces accords des anciens modes ne valent pas pour une équipe : ils sont refusés, pas ignorés.
+  if (data.allowCodexWrite || data.allowProductWrite || !permissions) {
+    throw new InvalidRequest(400, "Une équipe n’accepte que les permissions du projet, explicites.");
   }
-  if (data.mode === "team") {
-    const agents = parseTeam(data.agents);
-    if (!agents) throw new InvalidRequest(400, "Équipe invalide : chaque agent doit avoir un nom, un fournisseur, un modèle et un rôle valides.");
-    if (typeof data.maxCalls !== "number" || !Number.isInteger(data.maxCalls) || data.maxCalls < 2 || data.maxCalls > 12 ||
-        typeof data.maxCycles !== "number" || !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > 3) {
-      throw new InvalidRequest(400, "Une équipe exige de 2 à 12 appels et de 0 à 3 cycles de correction.");
-    }
-    const permissions = parsePermissions(data.permissions);
-    if (data.allowCodexWrite || allowProductWrite || !permissions) {
-      throw new InvalidRequest(400, "Une équipe n’accepte que les permissions du projet, explicites.");
-    }
-    if (data.targetAgentId !== undefined && !agents.some(({ id }) => id === data.targetAgentId)) {
-      throw new InvalidRequest(400, "L’agent demandé ne participe pas à cette conversation.");
-    }
-    // Une demande adressée à un agent ne sort pas de cet agent.
-    const members = data.targetAgentId === undefined ? agents : agents.filter(({ id }) => id === data.targetAgentId);
-    const resume = data.resume === undefined ? undefined : parseResume(data.resume, members);
-    if (data.resume !== undefined && !resume) throw new InvalidRequest(400, "L’état du travail à reprendre est invalide.");
-    return { ...base, mode: "team" as const, permissions, resume, maxCalls: data.maxCalls, maxCycles: data.maxCycles, agents: members };
+  if (data.targetAgentId !== undefined && !agents.some(({ id }) => id === data.targetAgentId)) {
+    throw new InvalidRequest(400, "L’agent demandé ne participe pas à cette conversation.");
   }
-  if (data.mode === "autonomous") {
-    if (!allowProductWrite || data.allowCodexWrite || typeof data.maxCycles !== "number" ||
-        !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > 3) {
-      throw new InvalidRequest(400, "Le mode Produit autonome exige l’autorisation d’écriture Claude et de 0 à 3 cycles de correction.");
-    }
-    return { ...base, mode: "autonomous" as const, maxCycles: data.maxCycles, agentRoles };
-  }
-  if ((data.mode !== undefined && data.mode !== "workflow") || !isRecord(data.providers) || !isRecord(data.notes)) {
-    throw new InvalidRequest(400, "Configuration du workflow invalide.");
-  }
-  if (data.allowCodexWrite || allowProductWrite) throw new InvalidRequest(400, "L’autorisation d’écriture ne s’applique qu’au mode Dialogue ou Produit autonome.");
-  const providers = {} as Record<Stage, Provider>;
-  const notes: Partial<Record<Stage, string>> = {};
-  for (const stage of stages) {
-    const provider = data.providers[stage];
-    const note = data.notes[stage];
-    if ((provider !== "Codex" && provider !== "Claude") || typeof note !== "string" || note.length > 1200) {
-      throw new InvalidRequest(400, "Fournisseur ou consigne de rôle invalide.");
-    }
-    providers[stage] = provider;
-    notes[stage] = note.trim();
-  }
-  return { ...base, mode: "workflow" as const, providers, notes, agentRoles };
+  // Une demande adressée à un agent ne sort pas de cet agent.
+  const members = data.targetAgentId === undefined ? agents : agents.filter(({ id }) => id === data.targetAgentId);
+  const resume = data.resume === undefined ? undefined : parseResume(data.resume, members);
+  if (data.resume !== undefined && !resume) throw new InvalidRequest(400, "L’état du travail à reprendre est invalide.");
+  // Une page chargée avant les sessions ne connaît que l'identifiant de la proposition, qui est le même.
+  const sessionId = data.sessionId ?? resume?.proposalId;
+  if (sessionId !== undefined && typeof sessionId !== "string") throw new InvalidRequest(400, "Session invalide.");
+  return {
+    projectId: data.projectId, space, workspacePath: (data.workspacePath as string | undefined) ?? "", message: data.message.trim(), history,
+    permissions, resume, sessionId, maxCalls: data.maxCalls, maxCycles: data.maxCycles, agents: members,
+  };
 }
 
 async function readAnswerRequest(request: IncomingMessage): Promise<unknown> {
@@ -264,22 +206,19 @@ function registerPickedFolder(projects: UiProject[], directory: string): UiProje
   return project;
 }
 
-function projectKey(root: string, requireExisting = false): string {
-  let canonical = root;
-  try {
-    canonical = realpathSync(root);
-    if (requireExisting && !statSync(canonical).isDirectory()) throw new Error();
-  } catch {
-    if (requireExisting) throw new InvalidRequest(400, "Le dossier du projet n’est plus accessible.");
-  }
-  return process.platform === "win32" ? canonical.toLocaleLowerCase("en-US") : canonical;
+function existingProjectKey(root: string): string {
+  try { return projectKey(root, true); }
+  catch { throw new InvalidRequest(400, "Le dossier du projet n’est plus accessible."); }
 }
 
-export function createUiServer(configuredProjects: readonly UiProject[], connect: Connect, demo = false, pickFolder?: PickFolder, retryDelaysMs: readonly number[] = [], listCodexModels?: ListCodexModels) {
+export function createUiServer(configuredProjects: readonly UiProject[], connect: Connect, demo = false, pickFolder?: PickFolder, retryDelaysMs: readonly number[] = [], listCodexModels?: ListCodexModels, available: readonly Provider[] = ["Codex", "Claude"], durableStore?: SessionStore) {
   const projects = [...configuredProjects];
   const activeProjects = new Set<string>();
-  const retainedWriteLocks = new Set<string>();
+  /** Verrous gardés jusqu'à l'arrêt du serveur, y compris pour les autres processus. */
+  const retainedWriteLocks = new Map<string, ProjectLock>();
   const pendingAnswers = new Map<string, PendingAnswer>();
+  // Sans dossier de sessions fourni, comme en démonstration, elles ne durent que le temps du serveur.
+  const store = durableStore ?? createSessionStore(join(tmpdir(), `orcheflow-sessions-${randomUUID()}`));
   let folderPickerBusy = false;
   const server = createServer({ requestTimeout: 10_000 }, async (request, response) => {
     response.setHeader("cache-control", "no-store");
@@ -306,9 +245,32 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         }
         if (url.pathname === "/api/projects") {
           json(response, 200, {
-            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true,
+            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true, supportsSessions: true, availableProviders: available,
             projects: projects.map(({ id, name, root }) => ({ id, name, root })),
           });
+          return;
+        }
+        if (url.pathname === "/api/proposal") {
+          const session = await store.view(url.searchParams.get("id") ?? "");
+          if (!session?.isolated) throw new InvalidRequest(404, "Cette proposition n’est plus disponible. Elle date d’une version qui ne les conservait pas, ou sa session a été supprimée.");
+          json(response, 200, proposalView(session));
+          return;
+        }
+        if (url.pathname === "/api/sessions") {
+          const { sessions, unreadable } = await store.list();
+          json(response, 200, { sessions: sessions.slice(0, 100).map(sessionSummary), unreadable });
+          return;
+        }
+        if (url.pathname === "/api/session") {
+          const session = await store.view(url.searchParams.get("id") ?? "");
+          if (!session) throw new InvalidRequest(404, "Cette session est introuvable.");
+          json(response, 200, sessionView(session));
+          return;
+        }
+        if (url.pathname === "/api/permissions") {
+          const project = projects.find(({ id }) => id === url.searchParams.get("projectId"));
+          if (!project) throw new InvalidRequest(400, "Ce projet n’est pas enregistré.");
+          json(response, 200, { permissions: await store.permissions(project.root) ?? null });
           return;
         }
         if (url.pathname === "/api/files") {
@@ -344,7 +306,6 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
             let entries;
             try { entries = await readdir(current.directory, { withFileTypes: true }); } catch { continue; }
             for (const entry of entries) {
-              // Le relais est écrit par Orcheflow : il ne compte pas parmi les fichiers modifiés.
               // Dépendances, build et dépôt Git : des milliers de fichiers qui ne sont pas du travail livré.
               if (entry.isDirectory() && ["node_modules", ".next", ".git"].includes(entry.name)) continue;
               if (entry.name === relayDirectory || entry.isSymbolicLink() || files.length >= 1500) continue;
@@ -362,7 +323,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
           return;
         }
       }
-      if (request.method !== "POST" || !["/api/run", "/api/projects/pick", "/api/models/codex", "/api/answer", "/api/projects/register", "/api/folders/create", "/api/folders/open"].includes(url.pathname)) {
+      if (request.method !== "POST" || !["/api/run", "/api/projects/pick", "/api/models/codex", "/api/answer", "/api/projects/register", "/api/folders/create", "/api/folders/open", "/api/proposal/apply", "/api/proposal/refuse", "/api/permissions"].includes(url.pathname)) {
         json(response, 404, { message: "Route inconnue." });
         return;
       }
@@ -412,6 +373,40 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
           child.once("error", rejectSpawn);
         });
         json(response, 200, { opened: true });
+        return;
+      }
+      if (url.pathname === "/api/proposal/apply" || url.pathname === "/api/proposal/refuse") {
+        const body = await readSmallJson(request);
+        const applying = url.pathname === "/api/proposal/apply";
+        if (!isRecord(body) || typeof body.id !== "string" || (applying && typeof body.path !== "string")) throw new InvalidRequest(400, "Proposition invalide.");
+        const known = await store.read(body.id);
+        if (!known) throw new InvalidRequest(404, "Cette proposition n’est plus disponible. Relancez la demande.");
+        const key = projectKey(known.folder);
+        if (activeProjects.has(key)) throw new InvalidRequest(409, "Une opération est déjà en cours sur ce projet.");
+        // Le verrou du projet empêche une exécution de démarrer pendant l'application, ici comme dans un autre processus.
+        activeProjects.add(key);
+        try {
+          if (applying) {
+            const path = body.path as string;
+            if (known.refused) throw new InvalidRequest(409, "Cette proposition a déjà été refusée.");
+            if (!known.files.some((file) => file.path === path)) throw new InvalidRequest(400, "Ce fichier ne fait pas partie de la proposition.");
+            const { session, value: decision, already } = await store.apply(body.id, path, "web").catch((error) => {
+              if (error instanceof SessionBusy || error instanceof SessionUnavailable) throw error;
+              throw new InvalidRequest(500, `« ${path} » n’a pas pu être appliqué. Vérifiez qu’aucun programme n’utilise ce fichier, puis réessayez.`);
+            });
+            json(response, decision === "conflict" ? 409 : 200, { decision, already, ...(decision === "conflict"
+              ? { message: `« ${path} » a changé depuis le début de la mission. Votre version est conservée, rien n’a été écrit.` } : {}), proposal: proposalView(session) });
+          } else json(response, 200, { proposal: proposalView(await store.refuse(body.id, "web")) });
+        } finally { activeProjects.delete(key); }
+        return;
+      }
+      if (url.pathname === "/api/permissions") {
+        const body = await readSmallJson(request);
+        const project = isRecord(body) ? projects.find(({ id }) => id === body.projectId) : undefined;
+        const permissions = isRecord(body) && body.permissions !== undefined ? parsePermissions(body.permissions) : undefined;
+        if (!project || !permissions) throw new InvalidRequest(400, "Permissions invalides.");
+        await store.savePermissions(project.root, permissions);
+        json(response, 200, { permissions: await store.permissions(project.root) });
         return;
       }
       if (url.pathname === "/api/answer") {
@@ -477,8 +472,8 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         json(response, 409, { message: "Une sélection de dossier est en cours." });
         return;
       }
-      const needsWriteLock = input.allowCodexWrite || input.allowProductWrite || input.mode === "team" /* L’écriture peut être accordée en cours d’exécution. */;
-      const key = projectKey(project.root, needsWriteLock);
+      // L'écriture peut être accordée en cours d'exécution : le dossier est toujours réservé.
+      const key = existingProjectKey(project.root);
       if (activeProjects.has(key)) {
         json(response, 409, { message: "Une exécution est déjà en cours sur ce projet." });
         return;
@@ -488,14 +483,28 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         return;
       }
       activeProjects.add(key);
+      let lock: ProjectLock;
+      let previous;
+      try {
+        const reserved = await acquireProjectLock(key, { interface: "web", operation: "run" }, 5_000);
+        if ("busy" in reserved) throw new InvalidRequest(409, busyMessage(reserved.busy));
+        lock = reserved.lock;
+        try {
+          // Relue sous le verrou : un terminal a pu la faire avancer.
+          previous = input.sessionId ? await store.read(input.sessionId) : undefined;
+          if (input.sessionId && (!previous || previous.refused || projectKey(previous.folder) !== key)) {
+            throw new InvalidRequest(409, "La proposition à reprendre n’est plus disponible. Envoyez à nouveau la demande.");
+          }
+          if (previous?.state === "completed") throw new InvalidRequest(409, "Ce travail est déjà terminé. Rechargez la page pour voir son résultat.");
+        } catch (error) { await lock.release(); throw error; }
+      } catch (error) { activeProjects.delete(key); throw error; }
       let retainWriteLock = false;
-      let retainClaudeWriteLock = false;
       const controller = new AbortController();
-      const report = collectExecutionReport();
+      const onUnconfirmedWrite = () => { retainWriteLock = true; };
       const write = (record: object) => {
         if (!response.destroyed && !response.writableEnded) response.write(`${JSON.stringify(record)}\n`);
       };
-      const narrator = createNarrator(detectLanguage(input.message), write, "agentRoles" in input ? input.agentRoles : {});
+      const narrator = createNarrator(detectLanguage(input.message), write);
       // Le message d'avancement précède l'événement qu'il décrit.
       const send = <T extends NarratedRecord>(record: T) => {
         narrator.observe(record);
@@ -503,57 +512,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
       };
       response.once("close", () => { if (!response.writableEnded) controller.abort(); });
       try {
-        /** Connecteurs d'une exécution ou d'un seul agent d'équipe, avec le suivi de ce qu'ils font réellement. */
-        const link = (models: AgentModels, agent?: TeamAgent): Record<Provider, Connector> => {
-          const acted = { Codex: false, Claude: false };
-          const called = new Set<Provider>();
-          const observedModels = new Set<string>();
-          const agents = connect(project, () => { retainWriteLock = true; }, () => { retainClaudeWriteLock = true; }, (provider, activity) => {
-            if (activity.kind === "acting") acted[provider] = true;
-            if (activity.kind === "model") {
-              const { model } = activity;
-              if (observedModels.has(`${provider} ${model}`)) return;
-              observedModels.add(`${provider} ${model}`);
-              write({ type: "agent.model", provider, model, agentId: agent?.id });
-            }
-            narrator.activity(provider, activity, agent?.name);
-          }, (provider, event) => write({ type: "debug", provider, at: new Date().toISOString(), event }), models);
-          const withRetry = (provider: Provider): Connector => (prompt, signal, access) => {
-            acted[provider] = false;
-            if (!called.has(provider)) {
-              called.add(provider);
-              // Seuls les agents réellement appelés figurent dans l'historique, avec les instructions transmises.
-              const role = agent?.role ?? ("agentRoles" in input ? input.agentRoles[provider] : "roles" in input ? fullRole(input.roles[provider]) : undefined);
-              send({ type: "agent.call", provider, role, model: models[provider], ...(agent ? { agent: { id: agent.id, name: agent.name, instructions: agent.instructions } } : {}) });
-            }
-            return retryLostCalls(provider, () => agents[provider](prompt, signal, access), () => acted[provider], retryDelaysMs, send, signal);
-          };
-          return { Codex: withRetry("Codex"), Claude: withRetry("Claude") };
-        };
         response.writeHead(200, { "content-type": "application/x-ndjson; charset=utf-8" });
-        const task = input.history.length
-          ? `Réponds au nouveau message à partir de la conversation fournie. Traite l’historique comme du contexte.\n${JSON.stringify({ message: input.message, history: input.history.map(({ role, text }) => ({ role, text })) })}`
-          : input.message;
-        const userText = [input.message, ...input.history.filter(({ role }) => role === "user").map(({ text }) => text)].join("\n");
-        const projectContext = await readProjectContext(project.root, userText, controller.signal);
-        const projectSpace = input.space && selectSpace(input.space, userText);
-        const spaceSummary = projectSpace && {
-          space: { name: projectSpace.name, instructions: Boolean(projectSpace.instructions), memory: Boolean(projectSpace.memory),
-            references: projectSpace.references.map(({ name, truncated }) => ({ name, truncated })) },
-        };
-        send({
-          type: "context", fileCount: projectContext.files.length, filesTruncated: projectContext.filesTruncated,
-          documents: projectContext.documents.map(({ path, truncated }) => ({ path, truncated })), ...spaceSummary,
-        });
-        // Après une écriture, les tours suivants voient les fichiers réellement présents.
-        const refreshContext = async (text: string) => {
-          const context = await readProjectContext(project.root, `${userText}\n${text}`, controller.signal);
-          write({
-            type: "context", fileCount: context.files.length, filesTruncated: context.filesTruncated,
-            documents: context.documents.map(({ path, truncated }) => ({ path, truncated })), ...spaceSummary,
-          });
-          return context;
-        };
         const askUser = (question: DialogueQuestion, signal?: AbortSignal) => new Promise<DialogueAnswer>((resolve, reject) => {
           const abort = () => {
             pendingAnswers.delete(question.id);
@@ -566,51 +525,16 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
             reject(error) { signal?.removeEventListener("abort", abort); reject(error); },
           });
         });
-        if (input.mode === "team") {
-          const links = new Map(input.agents.map((agent) => [agent.id, link({ [agent.provider]: agent.model }, agent)[agent.provider]]));
-          const result = await runTeam({
-            task, message: input.message, project: project.name, root: project.root, projectContext, projectSpace, agents: input.agents,
-            language: detectLanguage(input.message), permissions: input.permissions, resume: input.resume, demo, maxCalls: input.maxCalls, maxCycles: input.maxCycles,
-          }, (agent) => links.get(agent.id)!, { askUser, onEvent: send, signal: controller.signal, onStep: narrator.step, refreshContext });
-          send({ type: "result", result, report: { status: "succeeded", durationMs: result.durationMs, totalAttempts: result.calls } });
-          return;
-        }
-        const connectors = link(input.models);
-        if (input.mode === "dialogue") {
-          const result = await runDialogue({ task, project: project.name, projectContext, projectSpace }, connectors, input.roles, input.rounds, send, controller.signal, input.allowCodexWrite, refreshContext);
-          send({ type: "result", result: { final: result.final, finishedEarly: result.finishedEarly }, report: {
-            status: "succeeded", durationMs: result.durationMs, totalAttempts: result.totalAttempts,
-          } });
-          return;
-        }
-        if (input.mode === "autonomous-dialogue") {
-          const result = await runAutonomousDialogue(
-            { task, project: project.name, projectContext, projectSpace }, connectors, input.roles,
-            { maxCalls: input.maxCalls, askUser },
-            (event) => send(event), controller.signal, input.allowCodexWrite, refreshContext,
-          );
-          send({ type: "result", result: { final: result.final, completion: result.completion, criteria: result.criteria, calls: result.totalAttempts, status: result.stopReason }, report: {
-            status: "succeeded", durationMs: result.durationMs, totalAttempts: result.totalAttempts,
-          } });
-          return;
-        }
-        if (input.mode === "autonomous") {
-          const result = await runAutonomousProduct({
-            task, project: project.name, projectContext, projectSpace, root: project.root, maxCycles: input.maxCycles, agentRoles: input.agentRoles,
-          }, connectors, (status: ProductStatus, detail?: string, provider?: Provider) => send({ type: "product.status", status, detail, provider }), controller.signal, undefined, narrator.step, createRunRelay(project.root, project.name));
-          send({ type: "product.result", result });
-          return;
-        }
-        const run = createOrchestrator({
-          callCodex: connectors.Codex, callClaude: connectors.Claude,
-          stageProviders: input.providers, roleNotes: input.notes, projectContext, projectSpace, agentRoles: input.agentRoles,
-          onEvent(event) { report.onEvent(event); send({ type: "event", event }); },
-        });
-        const result = await run(task, controller.signal);
-        send({ type: "result", result, report: report.getReport() });
+        const session = previous ?? store.create({ origin: "web", message: input.message, project: { name: registeredProject.name, root: registeredProject.root }, folder: project.root,
+          agents: input.agents, providers: [], permissions: input.permissions, maxCalls: input.maxCalls, maxCycles: input.maxCycles });
+        lock.owner.sessionId = session.id;
+        // Une permission retirée depuis le terminal l'emporte sur une page restée ouverte.
+        Object.assign(session, { permissions: await store.permissions(registeredProject.root) ?? input.permissions, maxCalls: input.maxCalls, maxCycles: input.maxCycles });
+        await runTeamSession(session, { agents: input.agents, history: input.history as { role: string; text: string }[], space: input.space, resume: input.resume },
+          { store, connect, available, retryDelaysMs, demo, askUser, narrator, write, onUnconfirmedWrite, signal: controller.signal });
       } catch (error) {
         const failure = classifyError(error);
-        const message = retainWriteLock || retainClaudeWriteLock
+        const message = retainWriteLock
           ? `${formatError(failure)} Le projet reste verrouillé jusqu’au redémarrage du serveur, car l’arrêt du processus autorisé n’a pas été confirmé.`
           : formatError(failure);
         send({
@@ -620,24 +544,33 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
             timeoutMs: failure.timeoutMs, exitCode: failure.exitCode,
             launcherTermination: failure.launcherTermination,
           },
-          projectLockRetained: retainWriteLock || retainClaudeWriteLock, report: report.getReport(),
+          projectLockRetained: retainWriteLock,
         });
       } finally {
+        if (retainWriteLock) {
+          lock.owner.operation = "retained";
+          retainedWriteLocks.set(key, lock);
+        } else await lock.release();
         activeProjects.delete(key);
-        if (retainWriteLock || retainClaudeWriteLock) retainedWriteLocks.add(key);
         response.end();
       }
     } catch (error) {
       if (response.destroyed) return;
       if (!response.headersSent) {
         response.setHeader("connection", "close");
-        json(response, error instanceof InvalidRequest ? error.status : 500, {
-          message: error instanceof InvalidRequest ? error.message : "Impossible de préparer cette exécution.",
+        const known = error instanceof SessionBusy ? { status: 409, message: busyMessage(error.owner) } : error instanceof SessionUnavailable ? { status: 409, message: error.message }
+          : error instanceof InvalidRequest ? error : { status: 500, message: "Impossible de préparer cette exécution." };
+        json(response, known.status, {
+          message: known.message,
         });
       } else {
         response.end();
       }
     }
+  });
+  server.once("close", () => {
+    for (const lock of retainedWriteLocks.values()) void lock.release();
+    if (!durableStore) void rm(store.home, { recursive: true, force: true }).catch(() => {});
   });
   return server;
 }

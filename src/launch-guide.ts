@@ -12,20 +12,20 @@ async function expectedVariables(root: string): Promise<string[]> {
 }
 
 /** Instructions tirées des fichiers réellement présents, et non d'un modèle. Rien si le produit n'est pas reconnu. */
-export async function launchGuide(root: string, checks: readonly ProjectCheck[], features: readonly string[], language: "fr" | "en", platform = process.platform): Promise<string | undefined> {
+export async function launchGuide(root: string, checks: readonly ProjectCheck[], features: readonly string[], language: "fr" | "en", platform = process.platform, shownRoot = root): Promise<string | undefined> {
   const t = (fr: string, en: string) => language === "en" ? en : fr;
   const manifest = await readManifest(root).catch(() => undefined);
-  const lines = [`## ${t("Lancer le projet", "Run the project")}`, `- ${t("Dossier", "Folder")} : \`${root}\``];
+  const lines = [`## ${t("Lancer le projet", "Run the project")}`, `- ${t("Dossier", "Folder")} : \`${shownRoot}\``];
   const script = manifest && startScript(manifest, false);
   if (manifest && script) {
     const npm = platform === "win32" ? "npm.cmd" : "npm";
-    const installed = !await missingDependencies(root);
+    const installed = shownRoot === root && !await missingDependencies(root);
     const command = manifest.scripts[script];
     const port = /(?:-p|--port)[ =](\d{2,5})\b/.exec(command)?.[1] ?? Object.entries(defaultPorts).find(([name]) => new RegExp(`(^|\\s)${name}(\\s|$)`).test(command))?.[1];
     const variables = await expectedVariables(root);
     lines.push(`- ${t("Prérequis", "Requirements")} : Node.js ${manifest.node ?? t(`(version utilisée ici : ${process.version})`, `(version used here: ${process.version})`)}`);
     if (variables.length) lines.push(`- ${t("Variables d’environnement, voir", "Environment variables, see")} \`.env.example\` : ${variables.map((name) => `\`${name}\``).join(", ")}`);
-    lines.push("", platform === "win32" ? "```powershell" : "```sh", `cd "${root}"`,
+    lines.push("", platform === "win32" ? "```powershell" : "```sh", `cd "${shownRoot}"`,
       ...(manifest.dependencies.length && !installed ? [`${npm} install`] : []),
       ...(script === "start" && manifest.scripts.build ? [`${npm} run build`] : []), `${npm} run ${script}`, "```", "");
     if (manifest.dependencies.length && installed) lines.push(t(`Les dépendances sont déjà installées. Sur un autre poste, lancez d’abord \`${npm} install\`.`, `Dependencies are already installed. On another computer, run \`${npm} install\` first.`), "");

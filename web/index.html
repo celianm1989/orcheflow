@@ -28,13 +28,17 @@
       <nav id="spaces" class="threads spaces" aria-label="Projets et leurs conversations"></nav>
       <div class="sidebar-heading">Conversations indépendantes</div>
       <nav id="threads" class="threads" aria-label="Conversations indépendantes"></nav>
+      <details id="stored-sessions" class="archives stored-sessions" hidden>
+        <summary>Autres sessions de ce poste</summary>
+        <nav id="stored-sessions-list" class="threads" aria-label="Autres sessions de ce poste"></nav>
+      </details>
       <details id="file-explorer" class="file-explorer">
         <summary>Fichiers du dossier</summary>
         <div id="breadcrumbs" class="breadcrumbs"></div>
         <div class="explorer-actions"><button id="up-folder" type="button">Dossier parent</button><button id="create-folder" type="button">Nouveau dossier</button><button id="refresh-files" type="button">Actualiser</button></div>
         <div id="file-tree" class="file-tree" role="tree"></div>
       </details>
-      <div class="sidebar-foot"><button id="open-config" type="button"><span aria-hidden="true">⚙</span> Configuration</button>Historique conservé dans ce navigateur</div>
+      <div class="sidebar-foot"><button id="open-config" type="button"><span aria-hidden="true">⚙</span> Configuration</button>Conversations conservées dans ce navigateur, travaux d’équipe sur ce poste</div>
     </aside>
     <main class="conversation">
       <div id="context-bar" class="context-bar" hidden></div>
@@ -63,64 +67,32 @@
             <button id="send" type="submit" class="send" disabled>Envoyer <span aria-hidden="true">↑</span></button>
           </div>
         </form>
-        <label class="write-consent" for="allow-codex-write">
-          <input id="allow-codex-write" type="checkbox">
-          <span><strong id="write-consent-title">Autoriser Codex à modifier ce projet pour ce tour</strong><small id="write-consent-help">Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.</small></span>
-        </label>
         <p id="team-permissions" class="composer-note" hidden><span></span> <button id="edit-permissions" type="button" class="link-button">Modifier</button></p>
         <p class="composer-note">Orcheflow transmet aux agents la liste des fichiers du projet, ses documents de présentation et les fichiers que vous nommez. Les modifications autorisées sont limitées au dossier de travail sélectionné.</p>
       </div>
     </main>
-    <aside class="settings" aria-label="Configuration du workflow">
+    <aside class="settings" aria-label="Configuration de l’équipe">
       <h2>Équipe d’agents</h2>
       <p id="space-defaults" class="muted" hidden>Configuration par défaut du projet. Ses conversations en héritent, sauf pour les réglages qu’elles précisent.</p>
-      <div id="team-panel" class="roles" hidden>
+      <div id="team-panel" class="roles">
         <p id="team-summary" class="role-brief"></p>
         <div id="participants" class="participants" role="group" aria-label="Agents participant à la conversation"></div>
         <button id="manage-agents" type="button" class="link-button">Gérer les agents du projet</button>
       </div>
-      <div id="provider-roles" class="roles">
-        <div class="role"><div id="codex-role"></div><div id="codex-model"></div></div>
-        <div class="role"><div id="claude-role"></div><div id="claude-model"></div></div>
-        <button id="manage-roles" type="button" class="link-button">Gérer les rôles</button>
-      </div>
-      <label class="mode-label" for="strategy">Mode de collaboration</label>
-      <select id="strategy">
-        <option value="team" hidden>Équipe du projet · orchestration autonome</option>
-        <option value="dialogue" selected>Dialogue Codex ↔ Claude</option>
-        <option value="workflow">Proposition, critique et révision</option>
-        <option value="autonomous">Produit autonome · cadrage, code, vérification</option>
-      </select>
-      <div id="dialogue-settings" class="roles dialogue-settings">
-        <label class="mode-label" for="dialogue-mode">Rythme du dialogue</label>
-        <select id="dialogue-mode">
-          <option value="manual" selected>Allers-retours personnalisés</option>
-          <option value="autonomous">Autonome · critères et questions</option>
-        </select>
-        <label id="rounds-label" class="mode-label" for="rounds">Allers-retours</label>
-        <select id="rounds">
-          <option value="1">1 aller-retour · 2 appels</option>
-          <option value="2" selected>2 allers-retours · 4 appels</option>
-          <option value="3">3 allers-retours · 6 appels</option>
-        </select>
-      </div>
-      <div id="roles" class="roles dialogue-settings" hidden></div>
-      <div id="autonomous-settings" class="roles" hidden>
-        <div class="role"><strong>Mission de Codex · cadrage et revue</strong><p class="role-brief">Cadre les critères, puis vérifie le produit et les résultats des commandes.</p></div>
-        <div class="role"><strong>Mission de Claude · réalisation</strong><p class="role-brief">Crée et corrige les fichiers du projet, sans outil de commande.</p></div>
-      </div>
-      <div id="max-calls-setting" hidden>
+      <p class="mode-label">Mode de collaboration</p>
+      <p id="mode-name" class="mode-name">Équipe du projet · orchestration autonome</p>
+      <div id="max-calls-setting">
         <label class="mode-label" for="max-calls">Plafond d’appels (sécurité)</label>
         <select id="max-calls">
-          <option value="4">4 appels</option><option value="6" selected>6 appels</option>
-          <option value="8">8 appels</option><option value="12">12 appels</option>
+          <option value="4">4 appels</option><option value="6">6 appels</option>
+          <option value="8">8 appels</option><option value="10" selected>10 appels</option><option value="12">12 appels</option>
         </select>
         <p class="role-brief">Orcheflow s’arrête dès que les critères sont satisfaits. Le plafond évite les boucles et limite les appels.</p>
       </div>
-      <div id="max-cycles-setting" hidden>
+      <div id="max-cycles-setting">
         <label class="mode-label" for="max-cycles">Cycles de correction maximum</label>
         <select id="max-cycles"><option value="0">0 · aucun cycle</option><option value="1">1 cycle</option><option value="2" selected>2 cycles</option><option value="3">3 cycles</option></select>
-        <p class="role-brief">Après une écriture autorisée, Orcheflow exécute les scripts npm test, typecheck et build du projet. En mode Équipe, il peut aussi installer les dépendances et vérifier le démarrage, selon les permissions du projet.</p>
+        <p class="role-brief">Après une écriture autorisée, Orcheflow exécute les scripts npm test, typecheck et build du projet. Il peut aussi installer les dépendances et vérifier le démarrage, selon les permissions du projet.</p>
       </div>
       <section class="activity">
         <h2>Exécution</h2>

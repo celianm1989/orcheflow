@@ -1,30 +1,21 @@
 import {
-  agentColors, agentCopyName, agentProblem, chooseParticipant, compatibleModel, createAgent, defaultTeam, migrateTeams, participantsOf, removeAgent, teamPayload, canResume, permissionKeys, permissionsFor, resumePayload,
-  chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions,
-  migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage, resolveAgent,
+  agentColors, agentCopyName, agentProblem, chooseParticipant, compatibleModel, createAgent, defaultTeam, migrateTeams, participantsOf, removeAgent, teamPayload, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
+  chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions, sameFolder,
+  migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage,
   resolveSetting, roleLimits, roleProblem, saveConfig, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns, usageOf,
 } from "/conversation-store.js";
 
 const byId = (id) => document.getElementById(id);
-const stageConfig = [
-  ["Generator", "Générer", "Codex", "Ex. proposer trois pistes concrètes"],
-  ["Critic", "Critiquer", "Claude", "Ex. vérifier les risques et les cas limites"],
-  ["Reviser", "Réviser", "Codex", "Ex. produire un plan d’action court"],
-];
 const projectSelect = byId("project");
 const pickProject = byId("pick-project");
 const input = byId("message");
 const searchInput = byId("conversation-search");
-const strategy = byId("strategy");
-const rounds = byId("rounds");
-const dialogueMode = byId("dialogue-mode");
 const maxCalls = byId("max-calls");
 const maxCycles = byId("max-cycles");
-const writeConsent = byId("allow-codex-write");
 const addressee = byId("addressee");
-const settingControls = { mode: strategy, dialogueMode, rounds, maxCalls, maxCycles };
-const builtinSettings = { mode: "dialogue", dialogueMode: "manual", rounds: "2", maxCalls: "6", maxCycles: "2" };
-const stageFields = new Map();
+const settingControls = { maxCalls, maxCycles };
+/** Un bug passe par l'analyse, la reproduction, la correction et la revue, avec quelques recherches : 6 appels n'y suffisent pas. */
+const builtinSettings = { maxCalls: "10", maxCycles: "2" };
 let storage;
 try { storage = window.localStorage; } catch { storage = undefined; }
 let conversations = storage ? loadConversations(storage) : [];
@@ -34,13 +25,15 @@ let modelPattern;
 let canListModels = false;
 let supportsPermissions = false; // Faux si le serveur en cours d'exécution ne connaît pas encore les permissions de projet.
 let supportsTeams = false; // Faux si le serveur en cours d'exécution ne connaît pas encore les équipes.
-const restartNotice = "Redémarrez le serveur Orcheflow : la version en cours d’exécution ne connaît pas encore les rôles et les modèles.";
+const restartNotice = "Redémarrez le serveur Orcheflow, puis rechargez cette page : la version en cours d’exécution est plus ancienne que l’interface.";
 let activeThread;
 // Un « space » est un projet Orcheflow; `thread.project` désigne le dossier de travail d'une conversation.
 let spaces = storage ? loadSpaces(storage) : [];
 let activeSpace; // Projet dont l'accueil est affiché, sans conversation active.
 let sensitiveNames; // Absent si le serveur en cours d'exécution ne connaît pas encore les projets.
 let activeRequest;
+let supportsSessions = false; // Faux si le serveur en cours d'exécution ne conserve pas encore les sessions.
+let storedSessions = []; // Sessions enregistrées par Orcheflow, commencées ici ou dans un terminal.
 let pickingProject = false;
 let demoMode = false;
 let persistWarningShown = false;
@@ -62,6 +55,9 @@ function saveSpacesNow() {
 
 const spaceOf = (thread) => spaces.find((space) => space.id === thread?.spaceId);
 const currentSpace = () => activeThread ? spaceOf(activeThread) : activeSpace;
+/** L'équipe appartient à un projet : une conversation indépendante rejoint celui de son dossier lors de l'envoi. */
+const folderSpace = (root) => spaces.find((space) => !space.archived && sameFolder(space.folder.root, root));
+const teamSpace = () => currentSpace() ?? (activeThread?.project ? folderSpace(activeThread.project.root) : undefined);
 const currentFolder = () => activeThread?.project ?? activeSpace?.folder;
 const byActivity = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
 const threadsOf = (space) => conversations.filter((thread) => thread.spaceId === space.id).sort(byActivity);
@@ -78,100 +74,43 @@ function node(tag, text, className) {
   return element;
 }
 
-for (const [stage, label, defaultProvider, placeholder] of stageConfig) {
-  const card = node("div", undefined, "role");
-  const title = node("label", label);
-  title.htmlFor = stage;
-  const select = node("select");
-  select.id = stage;
-  for (const provider of ["Codex", "Claude"]) select.add(new Option(provider, provider));
-  select.value = defaultProvider;
-  const details = node("details");
-  const note = node("textarea");
-  note.maxLength = 1200;
-  note.rows = 2;
-  note.placeholder = placeholder;
-  note.setAttribute("aria-label", `Consigne pour ${label.toLowerCase()}`);
-  details.append(node("summary", "Ajouter une consigne"), note);
-  card.append(title, select, details);
-  byId("roles").append(card);
-  stageFields.set(stage, { select, note });
-  card.addEventListener("change", () => saveSettings(getStages()));
-}
-
-function getStages() {
-  const settings = { providers: {}, notes: {} };
-  for (const [stage, { select, note }] of stageFields) {
-    settings.providers[stage] = select.value;
-    settings.notes[stage] = note.value;
-  }
-  return settings;
-}
-
-function saveOwner() {
-  if (activeThread) touchConversation(activeThread); else if (activeSpace) saveSpacesNow();
-}
-
 /** Seuls les réglages modifiés sont enregistrés; les autres restent hérités du projet ou d'Orcheflow. */
 function saveSettings(values) {
   const owner = activeThread ?? activeSpace;
   if (!owner) return;
   owner.settings = { ...owner.settings, ...values };
-  saveOwner();
-}
-
-function showStrategy() {
-  strategy.querySelector('option[value="autonomous"]').hidden = demoMode;
-  const team = strategy.value === "team";
-  strategy.querySelector('option[value="team"]').hidden = !supportsTeams || !currentSpace();
-  byId("team-panel").hidden = !team;
-  byId("provider-roles").hidden = team;
-  byId("dialogue-settings").hidden = strategy.value !== "dialogue";
-  byId("roles").hidden = strategy.value !== "workflow";
-  byId("autonomous-settings").hidden = strategy.value !== "autonomous";
-  const autonomousDialogue = strategy.value === "dialogue" && dialogueMode.value === "autonomous";
-  byId("rounds-label").hidden = autonomousDialogue;
-  rounds.hidden = autonomousDialogue;
-  byId("max-calls-setting").hidden = !autonomousDialogue && !team;
-  const autonomous = strategy.value === "autonomous";
-  byId("max-cycles-setting").hidden = !autonomous && !team;
-  writeConsent.closest("label").hidden = demoMode || team || strategy.value === "workflow";
-  byId("write-consent-title").textContent = autonomous
-    ? "Autoriser Claude à créer et modifier les fichiers de ce projet"
-    : "Autoriser Codex à modifier ce projet pour ce tour";
-  byId("write-consent-help").textContent = autonomous
-    ? "Claude pourra modifier ce workspace pendant la réalisation et les corrections. Orcheflow lancera les scripts npm déclarés."
-    : "Sans cette autorisation, Codex reste en lecture seule. Claude reste en lecture seule.";
-  if (team || strategy.value === "workflow") writeConsent.checked = false;
-  showTeam();
+  if (activeThread) touchConversation(activeThread); else saveSpacesNow();
 }
 
 /** Participants de la conversation et destinataire de la prochaine demande. */
 function showTeam() {
-  const space = currentSpace();
-  const team = strategy.value === "team";
-  byId("addressee-field").hidden = !team;
-  byId("team-permissions").hidden = !team || !space || demoMode;
-  if (!team || !space) return;
-  const granted = permissionsFor(space, (activeThread?.project ?? space.folder).root);
-  byId("edit-permissions").hidden = !supportsPermissions;
+  const space = teamSpace();
+  const joined = currentSpace();
+  byId("manage-agents").hidden = !joined;
+  byId("addressee-field").hidden = !joined || !supportsTeams;
+  byId("team-permissions").hidden = !supportsTeams || demoMode || !currentFolder();
+  if (!supportsTeams) { byId("team-summary").textContent = restartNotice; byId("participants").replaceChildren(); return; }
+  const granted = permissionsFor(space, (activeThread?.project ?? space?.folder)?.root);
+  byId("edit-permissions").hidden = !supportsPermissions || !joined;
   byId("team-permissions").firstElementChild.textContent = !supportsPermissions
     ? "Ancien serveur Orcheflow encore en marche : l’écriture n’est pas réglable. Dans son terminal, faites Ctrl + C, relancez « npm.cmd run ui », puis rechargez cette page."
     : granted.write
     ? `Permissions du projet : ${permissionKeys.filter((key) => granted[key]).map((key) => permissionTexts[key][0].toLowerCase()).join(", ")}.`
     : "Permissions du projet : lecture seule. Si votre demande exige des fichiers, Orcheflow demandera votre accord.";
   const members = participantsOf(space, activeThread);
-  const active = space.agents.filter((agent) => agent.active);
+  const active = (space?.agents ?? []).filter((agent) => agent.active);
   const wanted = activeThread ? activeThread.targetAgentId : addressee.value;
   addressee.replaceChildren(new Option("Toute l’équipe · Orcheflow choisit les agents utiles", ""), ...members.map((agent) => new Option(`${agent.name} · ${roleName(agent)}`, agent.id)));
   addressee.value = members.some(({ id }) => id === wanted) ? wanted : "";
-  byId("team-summary").textContent = !active.length ? "Aucun agent actif. Créez ou activez un agent pour lancer une demande."
+  byId("team-summary").textContent = !space ? "Conversation indépendante. À l’envoi, Orcheflow créera un projet pour ce dossier, avec un agent Codex et un agent Claude, et y rattachera la conversation."
+    : !joined ? `Conversation indépendante. À l’envoi, elle rejoindra le projet « ${space.name} », qui utilise ce dossier, avec son équipe et ses permissions.`
+    : !active.length ? "Aucun agent actif. Créez ou activez un agent pour lancer une demande."
     : !activeThread ? `${active.length} agent(s) actif(s). Chaque conversation peut limiter ses participants.`
       : !members.length ? "Aucun participant. Cochez au moins un agent."
         : activeThread.agentIds ? `${members.length} participant(s) sur ${active.length} agent(s) actif(s).` : "Tous les agents actifs participent.";
   byId("participants").replaceChildren(...active.map((agent) => {
     const label = node("label", undefined, "participant");
-    const box = node("input"); box.type = "checkbox"; box.checked = members.includes(agent); box.hidden = !activeThread;
+    const box = node("input"); box.type = "checkbox"; box.checked = members.includes(agent); box.hidden = !activeThread || !joined;
     box.onchange = () => { chooseParticipant(space, activeThread, agent.id, box.checked); touchConversation(); showTeam(); syncControls(); };
     const words = node("span"); words.append(node("strong", agent.name), node("small", `${agent.provider} · ${roleName(agent)}`));
     label.append(box, agentDot(agent), words);
@@ -180,9 +119,9 @@ function showTeam() {
 }
 
 const permissionTexts = {
-  write: ["Créer et modifier les fichiers", "Les agents chargés d’une réalisation lisent, créent et modifient les fichiers du dossier de travail, et de lui seul."],
+  write: ["Créer et modifier les fichiers", "Les agents chargés d’une réalisation lisent, créent et modifient les fichiers du dossier de travail, et de lui seul. Dans un dépôt Git, ils travaillent dans une copie : vous choisissez ensuite les changements à appliquer."],
   install: ["Installer les dépendances", "Orcheflow lance npm install. C’est la seule opération qui utilise le réseau : npm télécharge les paquets choisis par les agents et exécute leurs scripts d’installation."],
-  commands: ["Lancer les scripts et vérifier le démarrage", "Orcheflow lance les scripts test, typecheck et build du projet, puis le démarre quelques instants. Ce code, écrit en partie par les agents, s’exécute avec votre compte Windows."],
+  commands: ["Lancer les scripts et vérifier le démarrage", "Orcheflow lance les scripts test, typecheck et build du projet, puis le démarre quelques instants. Ce code, écrit en partie par les agents, s’exécute avec votre compte Windows. Dans un dépôt Git, il s’exécute dans la copie."],
 };
 function permissionsSection(space) {
   const { root } = space.folder;
@@ -193,11 +132,15 @@ function permissionsSection(space) {
     const granted = permissionsFor(space, root);
     box.checked = granted[key];
     box.disabled = space.archived || Boolean(activeRequest) || (key !== "write" && !granted.write);
-    box.onchange = () => {
+    box.onchange = async () => {
       if (box.checked && !window.confirm(`${title}, dans « ${root} », pour toutes les prochaines demandes à l’équipe de ce projet ?\n\n${help}`)) { box.checked = false; return; }
       const previous = space.permissions;
       space.permissions = { ...granted, root, [key]: box.checked };
-      if (!saveSpacesNow()) space.permissions = previous;
+      try {
+        // Le terminal utilise les mêmes permissions : elles ne changent ici que si le serveur les a enregistrées.
+        if (supportsSessions) Object.assign(space.permissions, (await apiPost("/api/permissions", { projectId: space.folder.id, permissions: permissionsFor(space, root) })).permissions);
+        if (!saveSpacesNow()) space.permissions = previous;
+      } catch (error) { space.permissions = previous; setNotice(error.message); }
       refreshAgents();
     };
     const words = node("span"); words.append(node("strong", title), node("small", help));
@@ -205,7 +148,7 @@ function permissionsSection(space) {
     return label;
   });
   const section = homeSection("Permissions", undefined, node("p", `Dossier concerné : ${root}`, "home-text"), ...rows,
-    node("p", "Sans permission, Orcheflow pose la question pendant l’exécution et votre réponse ne vaut que pour la demande en cours. Le rôle d’un agent n’accorde rien. Les agents n’ont jamais accès aux commandes, au réseau, à Git, ni aux fichiers situés hors du dossier. Changer de dossier retire ces permissions.", "muted"));
+    node("p", "Sans permission, Orcheflow pose la question pendant l’exécution et votre réponse ne vaut que pour la demande en cours. Le rôle d’un agent n’accorde rien. Les agents n’ont jamais accès aux commandes, au réseau, à Git, ni aux fichiers situés hors du dossier. Ces permissions valent pour ce dossier, dans cette page et dans le terminal.", "muted"));
   section.classList.add("permissions-section");
   return section;
 }
@@ -230,7 +173,8 @@ function syncControls() {
   const space = currentSpace();
   byId("send").disabled = locked || !available || !input.value.trim();
   if (activeThread?.workspaceMissing || space?.archived || (activeSpace && !activeThread && activeSpace.folderMissing)) byId("send").disabled = true;
-  if (strategy.value === "team" && !participantsOf(space, activeThread).length) byId("send").disabled = true;
+  const team = teamSpace();
+  if (supportsTeams && team && !participantsOf(team, activeThread).length) byId("send").disabled = true;
   addressee.disabled = locked;
   for (const control of document.querySelectorAll("#participants input, #space-home button")) control.disabled = locked;
   byId("manage-agents").disabled = locked;
@@ -244,14 +188,8 @@ function syncControls() {
   byId("open-workspace").disabled = locked || !currentFolder()?.id || activeThread?.workspaceMissing;
   for (const id of ["up-folder", "create-folder", "refresh-files"]) byId(id).disabled = locked || !activeThread?.project?.id || activeThread?.workspaceMissing;
   input.disabled = locked;
-  writeConsent.disabled = locked;
   for (const control of Object.values(settingControls)) control.disabled = locked;
-  for (const { picker } of agentPickers) picker.disabled = locked || !config;
-  for (const { select, note } of stageFields.values()) {
-    select.disabled = locked;
-    note.disabled = locked;
-  }
-  for (const button of document.querySelectorAll("#spaces button, #threads button, #context-bar button")) button.disabled = locked;
+  for (const button of document.querySelectorAll("#spaces button, #threads button, #stored-sessions button, #context-bar button")) button.disabled = locked;
 }
 
 function historyList() {
@@ -272,6 +210,22 @@ function historyList() {
     block.append(node("summary", `Archivés · ${archived.length}`), ...archived.map(group));
     list.append(block);
   }
+  showStoredSessions(query);
+}
+
+const sessionStates = { running: "en cours", interrupted: "interrompue", completed: "terminée", partial: "inachevée", failed: "en échec" };
+/** Sessions qu'aucune conversation de ce navigateur ne montre : commencées dans un terminal ou dans un autre navigateur. */
+function showStoredSessions(query) {
+  const shown = new Set(conversations.flatMap((thread) => [...sessionTurns(thread).keys()]));
+  const others = storedSessions.filter(({ id, message, project }) => !shown.has(id) && (!query || `${message} ${project.name}`.toLocaleLowerCase("fr").includes(query)));
+  byId("stored-sessions").hidden = !others.length;
+  byId("stored-sessions").querySelector("summary").textContent = `Autres sessions de ce poste · ${others.length}`;
+  byId("stored-sessions-list").replaceChildren(...others.map((session) => {
+    const button = textButton("", () => openSession(session), "thread");
+    button.append(node("span", titleFromMessage(session.message), "thread-title"),
+      node("small", `${session.project.name} · ${session.origin === "web" ? "web" : "terminal"} · ${sessionStates[session.state]}${session.files ? ` · ${session.applied}/${session.files} appliqué(s)` : ""}`));
+    return button;
+  }));
 }
 
 function spaceIcon(space) {
@@ -352,6 +306,7 @@ function touchConversation(thread = activeThread) {
   saveConversationsNow();
 }
 
+/** Les modes autres que l'équipe n'existent plus : leurs anciennes exécutions restent lisibles. */
 const modeLabels = { workflow: "Proposition, critique et révision", dialogue: "Dialogue", "autonomous-dialogue": "Dialogue autonome", autonomous: "Produit autonome", team: "Équipe du projet" };
 const connectionCauses = {
   "idle-timeout": "aucune donnée reçue du service", "connect-failed": "connexion au service impossible",
@@ -498,81 +453,7 @@ function render() {
   for (const turn of turns) {
     const user = node("article", undefined, "message user");
     user.append(node("span", turn.target ? `Vous → ${turn.target}` : "Vous", "message-label"), node("p", turn.message));
-    if (turn.mode === "team") { messages.append(user, ...teamTurn(turn)); continue; }
-    if (turn.mode === "dialogue" || turn.mode === "autonomous-dialogue") {
-      messages.append(user);
-      // Une fois l'exécution finie, le déroulé replié laisse la place aux réponses.
-      if (turn.progress?.length && turn.state !== "running") messages.append(progressBlock(turn));
-      if (turn.agents && turn.state !== "running") messages.append(agentsBlock(turn));
-      for (const exchange of turn.exchanges) {
-        const bubble = node("article", undefined, `message agent ${exchange.provider === "Claude" ? "claude" : "codex"}`);
-        const phase = exchange.isFinal ? "Synthèse" : `Tour ${exchange.round}`;
-        bubble.append(node("span", `${exchange.provider} · ${exchange.role} · ${phase}`, "message-label"), node("p", exchange.text));
-        messages.append(bubble);
-      }
-      if (turn.progress?.length && turn.state === "running") messages.append(progressBlock(turn));
-      else if (!turn.result && !turn.error) {
-        const pending = turn.pending;
-        const bubble = node("article", undefined, `message agent pending ${pending?.provider === "Claude" ? "claude" : "codex"}`);
-        bubble.append(node("span", pending ? `${pending.provider} · ${pending.role}` : "Dialogue", "message-label"),
-          node("p", pending ? "Réponse en préparation…" : "Démarrage…"));
-        messages.append(bubble);
-      }
-      messages.append(...clarificationCards(turn));
-      if (turn.result) {
-        const answer = node("article", undefined, "message assistant final");
-        const statusLabel = { complete: "Critères satisfaits", "no-progress": "Arrêt faute de progrès", "limit-reached": "Plafond atteint" }[turn.result.status] ?? "Dialogue terminé";
-        answer.append(node("span", `Orcheflow · ${statusLabel}`, "message-label"), node("p", turn.result.final));
-        if (turn.result.criteria?.length) answer.append(node("pre", JSON.stringify(turn.result.criteria, null, 2)));
-        if (turn.fileReferences?.length) answer.append(node("p", `Fichiers créés ou modifiés pendant cette exécution : ${turn.fileReferences.join(", ")}`, "muted"));
-        answer.append(node("p", `${turn.result.calls ?? turn.report?.totalAttempts ?? 0} appel(s)`));
-        messages.append(answer);
-      }
-      if (turn.error) messages.append(node("p", turn.error, "notice failure"));
-      continue;
-    }
-    messages.append(user);
-    if (turn.progress?.length) messages.append(progressBlock(turn));
-    if (turn.agents && turn.state !== "running") messages.append(agentsBlock(turn));
-    const assistant = node("article", undefined, `message assistant${turn.result ? " final" : ""}`);
-    assistant.append(node("span", "Orcheflow", "message-label"));
-    if (turn.result) {
-      if (turn.mode === "autonomous") {
-        assistant.append(node("p", turn.result.summary));
-        const brief = node("details");
-        brief.append(node("summary", "Cadrage, critères et hypothèses"), node("pre", JSON.stringify(turn.result.brief, null, 2)));
-        assistant.append(brief);
-        if (turn.result.review) {
-          const review = node("details");
-          review.append(node("summary", "Revue du produit"), node("pre", JSON.stringify(turn.result.review, null, 2)));
-          assistant.append(review);
-        }
-        const checks = node("details");
-        checks.append(node("summary", `Vérifications · ${turn.result.checks.length}`), node("pre", JSON.stringify(turn.result.checks, null, 2)));
-        assistant.append(checks);
-        assistant.append(node("p", `Cycles de correction : ${turn.result.correctionCycles} · Appels agents : ${turn.result.totalCalls}`));
-        if (turn.fileReferences?.length) assistant.append(node("p", `Fichiers créés ou modifiés : ${turn.fileReferences.join(", ")}`, "muted"));
-        if (turn.result.relayPath) assistant.append(node("p", `Fichier de relais : ${turn.result.relayPath}`, "muted"));
-        for (const limitation of turn.result.limitations) assistant.append(node("p", limitation, "muted"));
-        messages.append(assistant);
-        continue;
-      }
-      assistant.append(node("p", turn.result.final));
-      for (const [label, value] of [["Proposition initiale", turn.result.initial], ["Évaluation critique", turn.result.review]]) {
-        const detail = node("details");
-        detail.append(node("summary", label), node("div", value));
-        assistant.append(detail);
-      }
-      if (turn.fileReferences?.length) assistant.append(node("p", `Fichiers créés ou modifiés : ${turn.fileReferences.join(", ")}`, "muted"));
-    } else if (turn.error) {
-      messages.append(node("p", turn.error, "notice failure"));
-      continue;
-    } else if (turn.progress?.length) {
-      continue;
-    } else {
-      assistant.append(node("p", "Démarrage…"));
-    }
-    messages.append(assistant);
+    messages.append(user, ...(turn.mode === "team" ? teamTurn(turn) : pastTurn(turn)));
   }
   historyList();
   syncControls();
@@ -580,6 +461,41 @@ function render() {
   if (follow) scrollToBottom();
   // Une réponse en cours de saisie garde le curseur quand le fil est mis à jour.
   if (focused !== document.activeElement && messages.contains(focused)) focused.focus({ preventScroll: true });
+}
+
+/** Un tour d'un ancien mode : dialogue, critique et révision ou Produit autonome. */
+function pastTurn(turn) {
+  const parts = [];
+  if (turn.progress?.length) parts.push(progressBlock(turn));
+  if (turn.agents) parts.push(agentsBlock(turn));
+  for (const exchange of turn.exchanges ?? []) {
+    const bubble = node("article", undefined, `message agent ${exchange.provider === "Claude" ? "claude" : "codex"}`);
+    bubble.append(node("span", `${exchange.provider} · ${exchange.role} · ${exchange.isFinal ? "Synthèse" : `Tour ${exchange.round}`}`, "message-label"), node("p", exchange.text));
+    parts.push(bubble);
+  }
+  parts.push(...clarificationCards(turn));
+  const { result } = turn;
+  if (result) {
+    const status = { complete: "Critères satisfaits", "no-progress": "Arrêt faute de progrès", "limit-reached": "Plafond atteint" }[result.status];
+    const answer = node("article", undefined, "message assistant final");
+    answer.append(node("span", status ? `Orcheflow · ${status}` : "Orcheflow", "message-label"), node("p", result.final ?? result.summary));
+    const details = turn.mode === "autonomous"
+      ? [["Cadrage, critères et hypothèses", result.brief], ["Revue du produit", result.review], ["Vérifications", result.checks]]
+      : [["Proposition initiale", result.initial], ["Évaluation critique", result.review], ["Critères", result.criteria]];
+    for (const [label, value] of details) {
+      if (!value || value.length === 0) continue;
+      const detail = node("details");
+      detail.append(node("summary", label), typeof value === "string" ? node("div", value) : node("pre", JSON.stringify(value, null, 2)));
+      answer.append(detail);
+    }
+    if (turn.fileReferences?.length) answer.append(node("p", `Fichiers créés ou modifiés : ${turn.fileReferences.join(", ")}`, "muted"));
+    for (const limitation of result.limitations ?? []) answer.append(node("p", limitation, "muted"));
+    const calls = result.totalCalls ?? result.calls ?? turn.report?.totalAttempts;
+    if (calls) answer.append(node("p", `${calls} appel(s)`, "muted"));
+    parts.push(answer);
+  }
+  if (turn.error) parts.push(node("p", turn.error, "notice failure"));
+  return parts;
 }
 
 function clarificationCards(turn) {
@@ -602,10 +518,13 @@ const itemTypes = {
 const itemStatuses = {
   todo: "À traiter", "in-progress": "En cours", answered: "Répondu", met: "Satisfait", partial: "Partiellement satisfait", unmet: "Non satisfait", blocked: "Bloqué", "not-applicable": "Non applicable",
 };
-const missionStatuses = { pending: "En attente", started: "En cours", done: "Terminée", failed: "Échec", skipped: "Non réalisée", "not-applicable": "Sans objet" };
+const missionStatuses = { pending: "En attente", started: "En cours", done: "Terminée", failed: "Échec", skipped: "Non réalisée", "not-applicable": "Sans objet", interrupted: "Interrompue" };
 
 const stageLabels = { proposed: "Proposé", implemented: "Implémenté", verified: "Vérifié", blocked: "Bloqué" };
 const deliveryLabels = { none: "Aucun fichier créé", incomplete: "Réalisation inachevée", implemented: "Produit créé, non vérifié par une exécution", verified: "Produit livré, vérifications réussies" };
+const proposalLabels = { incomplete: "Proposition inachevée", implemented: "Proposition prête, non vérifiée par une exécution", verified: "Proposition prête, vérifications réussies" };
+const checkNames = { install: "npm install", start: "Démarrage", reproduction: "Test de reproduction" };
+const checkName = (script) => checkNames[script] ?? `npm run ${script}`;
 const checkLabels = { passed: "réussite", failed: "échec", "timed-out": "délai dépassé", cancelled: "annulé", inconclusive: "non concluant" };
 
 function coverageBlock(turn) {
@@ -623,6 +542,137 @@ function coverageBlock(turn) {
     return line;
   }));
   block.append(node("summary", `Suivi de la demande · ${handled} élément(s) traité(s) sur ${items.length}`), list);
+  return block;
+}
+
+/** Contenu des diffs, relu auprès du serveur : l'historique n'en garde que le résumé et les décisions. */
+const proposalViews = new Map();
+const proposalNotices = new Map();
+const closedFiles = new Set();
+const fileStates = { added: "ajouté", modified: "modifié", deleted: "supprimé" };
+const decisionLabels = { pending: "à décider", applied: "appliqué", conflict: "conflit, votre version est conservée", refused: "refusé" };
+function keepDecisions(turn, proposal) {
+  proposalViews.set(proposal.id, { files: proposal.files });
+  Object.assign(turn.result.proposal, { refused: proposal.refused, files: proposal.files.map(({ diff: _, ...file }) => file) });
+}
+async function loadProposal(turn) {
+  const { id } = turn.result.proposal;
+  if (proposalViews.has(id)) return;
+  proposalViews.set(id, { loading: true });
+  try {
+    const response = await fetch(`/api/proposal?id=${encodeURIComponent(id)}`);
+    const data = await response.json();
+    if (!response.ok) proposalViews.set(id, { missing: data.message });
+    else { keepDecisions(turn, data); saveConversationsNow(); }
+  } catch { proposalViews.set(id, { missing: "Le serveur Orcheflow ne répond pas. Rechargez la page pour relire le diff." }); }
+  render();
+}
+/** Applique les fichiers un à un. Un conflit n'empêche pas les suivants : chacun est vérifié séparément. */
+async function decide(turn, action, paths = []) {
+  const { id } = turn.result.proposal;
+  const view = proposalViews.get(id);
+  if (view.busy) return;
+  view.busy = true;
+  proposalNotices.delete(id);
+  render();
+  const notices = [];
+  for (const body of action === "apply" ? paths.map((path) => ({ id, path })) : [{ id }]) {
+    try {
+      const response = await fetch(`/api/proposal/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+      const data = await response.json();
+      if (data.proposal) keepDecisions(turn, data.proposal);
+      if (!response.ok) notices.push(data.message);
+    } catch { notices.push("Le serveur Orcheflow ne répond pas : rien ne confirme cette action. Vérifiez votre dossier avant de recommencer."); break; }
+  }
+  const latest = proposalViews.get(id);
+  delete latest.busy;
+  if (notices.length) proposalNotices.set(id, notices);
+  saveConversationsNow();
+  render();
+  refreshFiles();
+}
+function diffLines(diff) {
+  const pre = node("pre", undefined, "diff");
+  for (const line of diff.replace(/\n$/, "").split("\n")) {
+    const row = node("span", line || " ");
+    const kind = { "+": "add", "-": "remove", "@": "hunk", "\\": "hunk" }[line[0]];
+    if (kind) row.dataset.kind = kind;
+    pre.append(row);
+  }
+  return pre;
+}
+function checkLine(label, { status, output }, expected) {
+  const row = node("details");
+  row.dataset.status = expected ? "expected" : status;
+  row.append(node("summary", `${label} · ${expected ? "échec attendu" : checkLabels[status]}`), node("pre", output || "Aucune sortie."));
+  return row;
+}
+/** Résultats d'exécution, dont le même test avant et après la correction. */
+function checkList({ checks, reproduction }) {
+  const list = node("div", undefined, "check-list");
+  if (reproduction) {
+    list.append(checkLine("Avant la correction", reproduction.before, reproduction.reproduced));
+    if (reproduction.problem) list.append(node("p", reproduction.problem, "muted"));
+    if (reproduction.after) list.append(checkLine("Après la correction", reproduction.after));
+    if (reproduction.command) list.append(node("p", `Même commande : ${reproduction.command}`, "muted"));
+  }
+  list.append(...checks.filter(({ script }) => !(script === "reproduction" && reproduction)).map((check) => checkLine(checkName(check.script), check)));
+  if (!list.childElementCount) list.append(node("p", "Aucune vérification n’a été exécutée.", "muted"));
+  return list;
+}
+function proposalBlock(turn) {
+  const { proposal } = turn.result;
+  const view = proposalViews.get(proposal.id);
+  // Une reprise remplace la proposition : seule la plus récente se décide.
+  const replaced = (activeThread?.turns ?? []).slice(activeThread?.turns.indexOf(turn) + 1).some((next) => next.team?.proposalId === proposal.id);
+  if (!view && !replaced) void loadProposal(turn);
+  const open = Boolean(view?.files) && !replaced && !proposal.refused;
+  const locked = Boolean(activeRequest) || Boolean(view?.busy) || turn.state === "running";
+  const undecided = proposal.files.filter(({ decision }) => decision !== "applied" && decision !== "refused");
+  const block = node("section", undefined, "proposal");
+  const sum = (key) => proposal.files.reduce((total, file) => total + file[key], 0);
+  block.append(node("h3", `Changements proposés · ${proposal.files.length} fichier(s) · +${sum("additions")} −${sum("deletions")}`));
+  const checks = node("aside");
+  checks.append(node("h4", "Vérifications"), checkList(turn.result));
+  const files = node("div", undefined, "proposal-files");
+  files.append(...proposal.files.map((file) => {
+    const full = replaced ? undefined : view?.files?.find(({ path }) => path === file.path);
+    const row = node("article", undefined, "proposal-file");
+    row.dataset.decision = file.decision;
+    const detail = node("details");
+    const key = `${proposal.id}:${file.path}`;
+    detail.open = !closedFiles.has(key);
+    detail.ontoggle = () => { if (detail.open) closedFiles.delete(key); else closedFiles.add(key); };
+    const title = node("summary");
+    title.append(node("strong", file.path), node("small", `${fileStates[file.status]} · +${file.additions} −${file.deletions} · ${decisionLabels[file.decision]}`));
+    detail.append(title, file.binary ? node("p", "Fichier binaire : son contenu ne peut pas être affiché.", "muted") : full?.diff ? diffLines(full.diff) : node("p", view?.loading || !view ? "Chargement du diff…" : full ? "Aucune ligne à afficher." : "Diff non disponible.", "muted"));
+    if (file.truncated) detail.append(node("p", "Diff tronqué : le fichier contient d’autres changements.", "muted"));
+    row.append(detail);
+    if (open && file.decision !== "applied") {
+      const apply = textButton(file.decision === "conflict" ? "Vérifier à nouveau" : "Appliquer ce fichier", () => decide(turn, "apply", [file.path]));
+      apply.setAttribute("aria-label", `${apply.textContent} : ${file.path}`);
+      apply.disabled = locked;
+      row.append(apply);
+    }
+    return row;
+  }));
+  const columns = node("div", undefined, "proposal-columns");
+  columns.append(files, checks);
+  block.append(columns);
+  const notices = [...(proposalNotices.get(proposal.id) ?? []), ...(view?.missing && undecided.length && !proposal.refused ? [view.missing] : [])];
+  if (notices.length) { const area = node("div"); area.setAttribute("role", "alert"); area.append(...notices.map((text) => node("p", text, "notice"))); block.append(area); }
+  const applied = proposal.files.filter(({ decision }) => decision === "applied").length;
+  if (replaced) block.append(node("p", "Cette proposition a été remplacée par la reprise du travail.", "muted"));
+  else if (proposal.refused) block.append(node("p", applied ? "Le reste de la proposition est refusé : ces fichiers n’ont pas été modifiés dans votre dossier." : "Proposition refusée. Votre dossier n’a pas été modifié.", "muted"));
+  else if (!undecided.length) block.append(node("p", "Tous les changements sont appliqués dans votre dossier.", "muted"));
+  else if (open) {
+    const actions = node("div", undefined, "proposal-actions");
+    const all = textButton(applied ? "Appliquer le reste" : "Tout appliquer", () => decide(turn, "apply", undecided.map(({ path }) => path)), "primary");
+    const refuse = textButton(applied ? "Refuser le reste" : "Refuser la proposition", () => decide(turn, "refuse"));
+    all.disabled = refuse.disabled = locked;
+    actions.append(all, refuse);
+    block.append(actions, node("p", "Les vérifications portent sur l’ensemble des changements. Si vous n’en appliquez qu’une partie, relancez vos tests.", "muted"));
+  }
   return block;
 }
 
@@ -648,24 +698,32 @@ function teamTurn(turn) {
   if (turn.team?.items.length) parts.push(coverageBlock(turn));
   if (turn.result) {
     const answer = node("article", undefined, "message assistant final");
-    answer.append(node("span", `Orcheflow · ${deliveryLabels[turn.result.delivery] ?? (turn.result.status === "partial" ? "Demande partiellement satisfaite" : "Demande traitée")}`, "message-label"), markdownView(turn.result.final));
-    if (turn.result.checks.length) {
+    answer.append(node("span", `Orcheflow · ${(turn.result.proposal && proposalLabels[turn.result.delivery]) ?? deliveryLabels[turn.result.delivery] ?? (turn.result.status === "partial" ? "Demande partiellement satisfaite" : "Demande traitée")}`, "message-label"), markdownView(turn.result.final));
+    const { proposal } = turn.result;
+    if (!proposal && turn.result.reproduction) {
+      const proof = node("details");
+      proof.append(node("summary", "Vérifications"), checkList(turn.result));
+      answer.append(proof);
+    } else if (!proposal && turn.result.checks.length) {
       const checks = node("details");
       checks.append(node("summary", `Vérifications du projet · ${turn.result.checks.length}`), ...turn.result.checks.map(({ script, status, output }) => {
-        const line = node("div"); line.append(node("strong", `${script === "install" ? "npm install" : script === "start" ? "Démarrage" : `npm run ${script}`} · ${checkLabels[status]}`), node("pre", output)); return line;
+        const line = node("div"); line.append(node("strong", `${checkName(script)} · ${checkLabels[status]}`), node("pre", output)); return line;
       }));
       answer.append(checks);
     }
     const files = turn.result.changedFiles.length ? turn.result.changedFiles : turn.fileReferences ?? [];
-    if (files.length) answer.append(node("p", `Fichiers créés ou modifiés : ${files.join(", ")}`, "muted"));
+    if (files.length && !proposal) answer.append(node("p", `Fichiers créés ou modifiés : ${files.join(", ")}`, "muted"));
     if (turn.team?.canWrite === false) answer.append(node("p", "Lecture seule : l’équipe n’était pas autorisée à modifier les fichiers.", "muted"));
     answer.append(node("p", `${turn.result.calls} appel(s)${turn.result.correctionCycles ? ` · ${turn.result.correctionCycles} reprise(s)` : ""}`, "muted"));
     parts.push(answer);
+    if (proposal) parts.push(proposalBlock(turn));
   }
+  if (turn.remote) parts.push(node("p", "Cette session est en cours dans une autre fenêtre. Son état se met à jour ici, et le projet est réservé jusqu’à la fin.", "muted"));
   if (turn.error) parts.push(node("p", turn.error, "notice failure"));
-  if (turn === activeThread?.turns.at(-1) && canResume(turn) && strategy.value === "team" && supportsPermissions) {
+  if (turn === activeThread?.turns.at(-1) && canResume(turn) && supportsPermissions) {
     const again = textButton("Reprendre le travail", (event) => submit(event, turn), "resume");
-    again.disabled = Boolean(activeRequest) || !participantsOf(spaceOf(activeThread), activeThread).length;
+    const team = teamSpace();
+    again.disabled = Boolean(activeRequest) || Boolean(team && !participantsOf(team, activeThread).length);
     parts.push(again);
   }
   if (!parts.length) parts.push(node("p", "Démarrage…", "muted"));
@@ -688,6 +746,8 @@ function receiveTeam(record, turn) {
   if (record.items) team.items = record.items;
   if (record.requestKind) team.requestKind = record.requestKind;
   if (record.changedFiles) team.changedFiles = record.changedFiles;
+  if (record.type === "team.workspace") team.proposalId = record.proposalId;
+  if (record.type === "team.explore") byId("activity-summary").textContent = `${record.agent.name} cherche dans le projet…`;
   if (record.permissions) team.canWrite = record.permissions.write;
   if (record.type === "team.analysis") byId("activity-summary").textContent = `${record.agent.name} analyse la demande…`;
   if (record.type === "team.plan") {
@@ -791,6 +851,105 @@ function startConversation(project = selectedProject(), space) {
   saveConversationsNow();
 }
 
+async function getJson(path) {
+  const response = await fetch(path);
+  const data = await response.json();
+  if (!response.ok) throw Object.assign(new Error(data.message), { status: response.status });
+  return data;
+}
+
+/** Sessions dont l'arrêt vient d'être demandé ici : le serveur l'enregistre un instant plus tard. */
+const stoppingSessions = new Set();
+let sessionTimer;
+/** Relit l'état enregistré par Orcheflow : un terminal a pu reprendre le travail ou appliquer un fichier. Aucun modèle n'est appelé. */
+async function syncSessions(thread = activeThread) {
+  clearTimeout(sessionTimer);
+  if (!supportsSessions || activeRequest) return;
+  let changed = false;
+  let waiting = false;
+  for (const [id, turn] of sessionTurns(thread)) {
+    let session;
+    // Une proposition antérieure aux sessions n'est pas enregistrée : son tour reste tel quel.
+    try { session = await getJson(`/api/session?id=${encodeURIComponent(id)}`); } catch { continue; }
+    if (activeRequest) return;
+    const running = session.state === "running";
+    waiting ||= running;
+    if (running && stoppingSessions.has(id)) continue;
+    stoppingSessions.delete(id);
+    const before = JSON.stringify(turn);
+    applySession(turn, session);
+    if (running) turn.remote = true; else delete turn.remote;
+    if (JSON.stringify(turn) === before) continue;
+    if (!proposalViews.get(id)?.busy) proposalViews.delete(id);
+    changed = true;
+  }
+  try { storedSessions = (await getJson("/api/sessions")).sessions; } catch { /* La liste précédente reste affichée. */ }
+  if (changed) saveConversationsNow();
+  if (changed && thread === activeThread) { render(); showMissions(thread.turns.at(-1)); } else { historyList(); syncControls(); }
+  if (waiting && thread === activeThread) sessionTimer = setTimeout(() => syncSessions(), 2000);
+}
+
+/** Les permissions enregistrées par Orcheflow l'emportent. Celles d'un navigateur plus ancien y sont copiées une fois. */
+async function syncPermissions(space) {
+  if (!supportsSessions || !space?.folder?.id || space.folderMissing || activeRequest) return;
+  const { id, root } = space.folder;
+  try {
+    let { permissions } = await getJson(`/api/permissions?projectId=${encodeURIComponent(id)}`);
+    const local = permissionsFor(space, root);
+    if (!permissions && local.write) ({ permissions } = await apiPost("/api/permissions", { projectId: id, permissions: local }));
+    if (!permissions || space.folder.root !== root || permissionKeys.every((key) => permissions[key] === local[key])) return;
+    space.permissions = { root, ...permissions };
+    saveSpacesNow();
+    if (space === currentSpace()) refreshAgents();
+  } catch { /* Le serveur refait ce contrôle avant toute écriture. */ }
+}
+
+/** Crée le projet d'un dossier, avec ses deux premiers agents. Renvoie undefined si l'enregistrement échoue. */
+function addSpace(folder) {
+  const now = new Date().toISOString();
+  const space = { id: newId(), createdAt: now, updatedAt: now, name: folder.name, description: "", icon: "📁", color: "#7fb069", instructions: "", memory: memoryTemplate, references: [], archived: false, folder, folderMissing: false, settings: {} };
+  space.agents = defaultTeam(config, space, now, newId);
+  spaces.push(space);
+  if (saveSpacesNow()) return space;
+  spaces.pop();
+  return undefined;
+}
+
+/** Ouvre une session enregistrée comme une conversation de ce navigateur. */
+async function openSession({ id }) {
+  if (activeRequest) return;
+  try {
+    const session = await getJson(`/api/session?id=${encodeURIComponent(id)}`);
+    const { root } = session.project;
+    const folder = await restoreFolder(root);
+    const now = new Date().toISOString();
+    let space = folderSpace(root);
+    let created = false;
+    if (!space && supportsTeams) {
+      // Sans projet, il n'y aurait pas d'équipe pour reprendre le travail.
+      space = addSpace(folder);
+      if (!space) return;
+      created = true;
+    }
+    const turn = applySession({ spaceId: space?.id }, session);
+    if (session.state === "running") turn.remote = true;
+    const thread = { id: newId(), title: titleFromMessage(session.message), createdAt: session.createdAt, updatedAt: now, state: "idle", settings: {}, turns: [turn],
+      project: { ...folder, path: session.folder.slice(root.length).replace(/^[\\/]+/, "") }, ...(space ? { spaceId: space.id } : {}) };
+    conversations.unshift(thread);
+    activateConversation(thread);
+    if (space) void syncPermissions(space);
+    if (created) setNotice(`Projet « ${space.name} » créé pour le dossier de cette session.`);
+  } catch (error) { setNotice(error.message || "Cette session n’a pas pu être ouverte."); }
+}
+
+function refreshFromServer() {
+  if (document.visibilityState === "hidden") return;
+  void syncSessions();
+  void syncPermissions(currentSpace());
+}
+window.addEventListener("focus", refreshFromServer);
+document.addEventListener("visibilitychange", refreshFromServer);
+
 function activateConversation(thread) {
   activeThread = thread;
   activeSpace = undefined;
@@ -799,6 +958,7 @@ function activateConversation(thread) {
   input.value = "";
   setNotice(!thread.workspaceMissing ? "" : `Le dossier sauvegardé n’est plus disponible : ${thread.project.root}. Choisissez-en un autre avec « Changer de dossier… ».`);
   refreshView();
+  void syncSessions();
 }
 
 function refreshView() {
@@ -810,17 +970,8 @@ function refreshView() {
 }
 
 function applySettings() {
-  const setting = (key) => resolveSetting(config, currentSpace()?.settings, activeThread?.settings, key);
-  // Un consentement d'écriture ne suit jamais un changement de conversation ou de projet.
-  writeConsent.checked = false;
-  for (const [stage, , defaultProvider] of stageConfig) {
-    stageFields.get(stage).select.value = setting("providers")?.[stage] ?? defaultProvider;
-    stageFields.get(stage).note.value = setting("notes")?.[stage] ?? "";
-  }
-  for (const [key, control] of Object.entries(settingControls)) control.value = setting(key) ?? builtinSettings[key];
-  if (strategy.value === "team" && (!supportsTeams || !currentSpace())) strategy.value = config?.defaults.mode ?? builtinSettings.mode;
-  if (demoMode && strategy.value === "autonomous") strategy.value = "dialogue";
-  showStrategy(); showAgents();
+  for (const [key, control] of Object.entries(settingControls)) control.value = resolveSetting(config, teamSpace()?.settings, activeThread?.settings, key) ?? builtinSettings[key];
+  showTeam();
 }
 
 const joinPath = (folder) => [folder.root, folder.path].filter(Boolean).join(folder.root.includes("\\") ? "\\" : "/");
@@ -895,7 +1046,7 @@ function renderSpaceHome(space) {
       node("p", "Une copie est conservée dans ce navigateur. Les agents voient tous les noms, mais reçoivent seulement le contenu des fichiers nommés ou proches de votre demande.", "muted"))]],
     memory: ["Mémoire", () => [homeSection("Mémoire partagée", edit("memory"), node("p", space.memory || "Mémoire vide.", "home-text"))]],
     settings: ["Paramètres", () => [homeSection("Paramètres", edit("name"), node("p", `Dossier de travail : ${space.folder.root}`, "home-text"),
-      node("p", "Le mode de collaboration et les limites par défaut du projet se règlent dans le panneau de droite. Le nom, le dossier, l’archivage et la suppression se trouvent dans Modifier.", "muted"))]],
+      node("p", "Les limites par défaut du projet se règlent dans le panneau de droite. Le nom, le dossier, l’archivage et la suppression se trouvent dans Modifier.", "muted"))]],
   };
   if (!sections[spaceTab]) spaceTab = "conversations";
   tabs.append(...Object.entries(sections).map(([key, [label]]) => {
@@ -917,7 +1068,7 @@ function saveAgents(space, agents) {
   return false;
 }
 
-function refreshAgents() { render(); showStrategy(); syncControls(); }
+function refreshAgents() { render(); showTeam(); syncControls(); }
 
 function agentsSection(space) {
   const rows = space.agents.map((agent) => {
@@ -1122,49 +1273,14 @@ function modelOptions(provider) {
   ];
 }
 
-/** Choix « hérité » : décrit la valeur qui s'appliquera et le niveau dont elle vient. */
-function inheritedOption(field, provider) {
-  const agent = resolveAgent(config, activeThread ? spaceOf(activeThread)?.settings : undefined, undefined, provider);
-  const role = field === "roleIds";
-  const source = { projet: "du projet", Orcheflow: "d’Orcheflow" }[role ? agent.roleSource : agent.modelSource] ?? "du fournisseur";
-  return {
-    value: undefined, label: `Par défaut : ${role ? agent.role.name : modelLabel(provider, agent.model)}`, hint: `Réglage ${source}`,
-    detail: `${role ? agent.role.description : agent.model ? `${agent.model}. ${accessNotice}` : "Aucun modèle n’est imposé à la CLI."} Réglage ${source}.`,
-  };
-}
-
-function chooseAgent(field, provider, value) {
-  const owner = activeThread ?? activeSpace;
-  if (!owner) return;
-  owner.settings = chooseAgentSetting(owner.settings, field, provider, value);
-  saveOwner();
-  syncControls();
-}
-
-const agentPickers = providers.flatMap((provider) => [["roleIds", "role", "Rôle"], ["models", "model", "Modèle"]].map(([field, suffix, label]) => ({
-  field, provider,
-  picker: createPicker(byId(`${provider.toLowerCase()}-${suffix}`), `${label} de ${provider}`,
-    () => !config ? [] : [inheritedOption(field, provider), ...(field === "roleIds" ? roleOptions() : modelOptions(provider))],
-    (value) => chooseAgent(field, provider, value)),
-})));
-
-function showAgents() {
-  const settings = (activeThread ?? activeSpace)?.settings;
-  for (const { field, provider, picker } of agentPickers) {
-    const value = settings?.[field]?.[provider];
-    // Une valeur retirée de la bibliothèque revient au réglage hérité.
-    picker.set(field === "roleIds" && !config?.roles.some((role) => role.id === value) ? undefined : value);
-  }
-}
-
 /** Modifie la configuration globale. Rien ne change si l'enregistrement échoue. */
 function changeConfig(change) {
   const previous = structuredClone(config);
-  const settings = [...spaces, ...conversations].map((owner) => [owner, owner.settings, owner.agents]);
+  const teams = spaces.map((space) => [space, space.agents]);
   change(config);
   if (storage && saveConfig(storage, config)) { applySettings(); syncControls(); return true; }
   config = previous;
-  for (const [owner, value, agents] of settings) { owner.settings = value; if (agents) owner.agents = agents; }
+  for (const [space, agents] of teams) space.agents = agents;
   configMessage("Enregistrement impossible : le stockage local est indisponible ou plein.");
   return false;
 }
@@ -1178,7 +1294,7 @@ function configMessage(message = "") { byId("config-message").textContent = mess
 function openConfig(tab = configTab) {
   document.querySelector(".config-tabs").hidden = !config;
   if (config) showConfigTab(tab);
-  else configContent.replaceChildren(node("h3", "Redémarrage nécessaire"), node("p", restartNotice), node("p", "Ensuite, rechargez cette page. Vos conversations et vos projets sont conservés."));
+  else configContent.replaceChildren(node("h3", "Redémarrage nécessaire"), node("p", restartNotice), node("p", "Vos conversations et vos projets sont conservés."));
   if (!byId("config-dialog").open) byId("config-dialog").showModal();
 }
 
@@ -1204,20 +1320,20 @@ const submitButton = (label) => { const button = node("button", label, "send"); 
 function showGeneral() {
   const setDefault = (values) => changeConfig((next) => { Object.assign(next.defaults, values); });
   const selects = Object.entries(settingControls).map(([key, control]) => {
-    const select = control.cloneNode(true); select.querySelector('option[value="team"]')?.remove(); select.id = `config-${key}`; select.disabled = false;
+    const select = control.cloneNode(true); select.id = `config-${key}`; select.disabled = false;
     select.value = config.defaults[key] ?? builtinSettings[key];
     select.onchange = () => setDefault({ [key]: select.value });
-    const label = node("label", { mode: "Mode de collaboration", dialogueMode: "Rythme du dialogue", rounds: "Allers-retours", maxCalls: "Plafond d’appels · dialogue autonome et équipes", maxCycles: "Cycles de correction · mode Produit et équipes" }[key]);
+    const label = node("label", { maxCalls: "Plafond d’appels", maxCycles: "Cycles de correction maximum" }[key]);
     label.append(select);
     return label;
   });
   const grid = node("div", undefined, "config-grid"); grid.append(...selects);
   const agents = node("div", undefined, "config-grid");
-  agents.append(...providers.map((provider) => configPicker(`config-role-${provider}`, `Rôle de ${provider}`, roleOptions, config.defaults.roleIds[provider],
+  agents.append(...providers.map((provider) => configPicker(`config-role-${provider}`, `Agent ${provider}`, roleOptions, config.defaults.roleIds[provider],
     (value) => setDefault(chooseAgentSetting(config.defaults, "roleIds", provider, value))).host));
   configContent.replaceChildren(
-    node("p", "Valeurs utilisées quand ni la conversation ni son projet ne les précisent. Les modèles par défaut se règlent dans l’onglet Modèles.", "muted"),
-    node("h3", "Rôles"), agents, node("h3", "Collaboration et limites"), grid);
+    node("h3", "Limites"), node("p", "Valeurs utilisées quand ni la conversation ni son projet ne les précisent.", "muted"), grid,
+    node("h3", "Équipe d’un nouveau projet"), node("p", "Un nouveau projet reçoit un agent Codex et un agent Claude, avec ces rôles et les modèles par défaut de l’onglet Modèles. Les projets existants ne changent pas.", "muted"), agents);
 }
 
 function showRoles() {
@@ -1345,27 +1461,25 @@ function editRole(role, draft = role) {
   form.elements.name.focus();
 }
 
-function usageText({ defaults, projects, conversations: threads, agents }) {
+function usageText({ defaults, agents }) {
   const names = (items, name) => items.slice(0, 5).map(name).join(", ") + (items.length > 5 ? "…" : "");
   return [
     defaults && "réglage par défaut d’Orcheflow",
-    projects.length && `${projects.length} projet(s) : ${names(projects, (space) => space.name)}`,
     agents.length && `${agents.length} agent(s) : ${names(agents, ({ agent, space }) => `${agent.name} (${space.name})`)}`,
-    threads.length && `${threads.length} conversation(s) : ${names(threads, (thread) => plainTitle(thread.title))}`,
   ].filter(Boolean).join(" ; ");
 }
 
 function deleteRole(role) {
   configMessage();
   if (config.roles.length === 1) { configMessage("La bibliothèque doit garder au moins un rôle."); return; }
-  const usage = usageText(usageOf(config, spaces, conversations, "roleIds", role.id));
+  const usage = usageText(usageOf(config, spaces, "roleIds", role.id));
   const remove = (replacement) => {
     const saved = changeConfig((next) => {
-      if (replacement) replaceUsage(next, spaces, conversations, "roleIds", role.id, replacement);
+      if (replacement) replaceUsage(next, spaces, "roleIds", role.id, replacement);
       next.roles = next.roles.filter((item) => item.id !== role.id);
     });
     if (!saved) return;
-    if (replacement) { saveSpacesNow(); saveConversationsNow(); applySettings(); syncControls(); }
+    if (replacement) { saveSpacesNow(); applySettings(); syncControls(); }
     showConfigTab("roles");
   };
   if (!usage) {
@@ -1439,10 +1553,10 @@ function editModel(provider, model) {
     const saved = changeConfig((next) => {
       if (!model) { next.models[provider].push(values); return; }
       Object.assign(next.models[provider].find((item) => item.id === previousId), values);
-      if (id !== previousId) replaceUsage(next, spaces, conversations, "models", previousId, id, provider);
+      if (id !== previousId) replaceUsage(next, spaces, "models", previousId, id, provider);
     });
     if (!saved) return;
-    if (model && id !== previousId) { saveSpacesNow(); saveConversationsNow(); applySettings(); syncControls(); }
+    if (model && id !== previousId) { saveSpacesNow(); applySettings(); syncControls(); }
     showConfigTab("models");
   };
   configContent.replaceChildren(form);
@@ -1450,14 +1564,14 @@ function editModel(provider, model) {
 }
 
 function removeModel(provider, model) {
-  const usage = usageText(usageOf(config, spaces, conversations, "models", model.id, provider));
+  const usage = usageText(usageOf(config, spaces, "models", model.id, provider));
   if (!window.confirm(`Retirer « ${model.label} » de la liste locale ? Rien ne change chez le fournisseur.${usage ? ` Ce modèle est utilisé (${usage}) : ces réglages reviendront au modèle hérité ou à celui du fournisseur.` : ""}`)) return;
   const saved = changeConfig((next) => {
-    replaceUsage(next, spaces, conversations, "models", model.id, undefined, provider);
+    replaceUsage(next, spaces, "models", model.id, undefined, provider);
     next.models[provider] = next.models[provider].filter((item) => item.id !== model.id);
   });
   if (!saved) return;
-  saveSpacesNow(); saveConversationsNow(); applySettings(); syncControls();
+  saveSpacesNow(); applySettings(); syncControls();
   showConfigTab("models");
 }
 
@@ -1484,7 +1598,6 @@ function agentsBlock(turn) {
 
 for (const button of document.querySelectorAll("[data-config-tab]")) button.onclick = () => showConfigTab(button.dataset.configTab);
 byId("open-config").onclick = () => openConfig();
-byId("manage-roles").onclick = () => openConfig("roles");
 byId("config-close").onclick = () => byId("config-dialog").close();
 
 const spaceForm = byId("space-form");
@@ -1540,12 +1653,13 @@ folderForm.onsubmit = (event) => {
     Object.assign(space, { folder, folderMissing: false });
     if (!saveSpacesNow()) { Object.assign(space, previous); folderError("Enregistrement impossible : le stockage local est indisponible ou plein."); return; }
     if (previous.folder.root !== folder.root || previous.folderMissing) applySpaceFolder(space);
+    void syncPermissions(space);
   } else if (activeThread.project?.root !== folder.root || activeThread.workspaceMissing) {
     Object.assign(activeThread, { project: { ...folder, path: "" }, workspaceMissing: false });
     touchConversation();
   }
   byId("folder-dialog").close();
-  // Le message en cours de saisie est conservé; l'autorisation d'écriture, non.
+  // Le message en cours de saisie est conservé.
   const draft = input.value;
   if (activeThread) activateConversation(activeThread); else openSpace(space);
   input.value = draft; syncControls();
@@ -1613,7 +1727,7 @@ spaceForm.onsubmit = (event) => {
   Object.assign(space, values, { updatedAt: now });
   if (!editedSpace) {
     // Un nouveau projet est utilisable tout de suite. Ses deux premiers agents se modifient ou se suppriment.
-    if (supportsTeams && config) Object.assign(space, { settings: { mode: "team" }, agents: defaultTeam(config, space, now, newId) });
+    if (supportsTeams && config) space.agents = defaultTeam(config, space, now, newId);
     spaces.push(space);
   }
   if (!saveSpacesNow()) {
@@ -1622,6 +1736,7 @@ spaceForm.onsubmit = (event) => {
     return;
   }
   if (previous.folder && (previous.folder.root !== space.folder.root || previous.folderMissing)) applySpaceFolder(space);
+  void syncPermissions(space);
   const attached = threadToAttach;
   byId("space-dialog").close();
   if (attached) finishMove(attached, space); else openSpace(space);
@@ -1672,7 +1787,7 @@ function finishMove(thread, target) {
     activateConversation(thread);
     input.value = draft; syncControls();
   } else render();
-  if (thread !== activeThread || !thread.workspaceMissing) setNotice(target ? `Conversation déplacée. Le contexte de « ${target.name} » s’appliquera aux prochaines exécutions.` : "Conversation indépendante. Aucun contexte de projet ne sera transmis.");
+  if (thread !== activeThread || !thread.workspaceMissing) setNotice(target ? `Conversation déplacée. Le contexte de « ${target.name} » s’appliquera aux prochaines exécutions.` : "Conversation indépendante. Elle reste lisible et rejoindra le projet de son dossier à la prochaine demande.");
 }
 
 function showMoveEffect() {
@@ -1681,7 +1796,7 @@ function showMoveEffect() {
   const source = spaceOf(movedThread);
   byId("move-effect").textContent = [
     target ? `Les prochaines exécutions utiliseront les instructions, la mémoire, les fichiers de référence et le dossier de « ${target.name} » (${target.folder.root}).`
-      : "Les prochaines exécutions n’utiliseront plus aucun contexte de projet. Le dossier de travail reste le même.",
+      : "La conversation quitte le projet et reste lisible. À la prochaine demande, elle rejoindra le projet qui utilise son dossier.",
     source && `Les échanges réalisés dans « ${source.name} » restent visibles ici, mais ne seront plus transmis aux agents.`,
     "Les réglages choisis dans la conversation et les permissions ne changent pas ; les réglages hérités suivent la destination.",
   ].filter(Boolean).join(" ");
@@ -1823,84 +1938,15 @@ function showContext(context) {
 function resetActivity(selectedTurn = activeThread?.turns.at(-1)) {
   showContext(selectedTurn?.context);
   renderAgentConsoles(selectedTurn);
-  if ((selectedTurn?.mode ?? strategy.value) === "dialogue") {
-    const count = selectedTurn?.mode === "autonomous-dialogue"
-      ? Math.ceil((selectedTurn.maxCalls ?? Number(maxCalls.value)) / 2)
-      : selectedTurn?.rounds ?? Number(rounds.value);
-    const rows = [];
-    for (let round = 1; round <= count; round++) {
-      for (const provider of ["Codex", "Claude"]) {
-        const row = node("li", `Tour ${round} · ${provider} · En attente`);
-        row.id = `dialogue-${round}-${provider}`;
-        rows.push(row);
-      }
-    }
-    byId("activity").replaceChildren(...rows);
-    for (const exchange of selectedTurn?.exchanges ?? []) showDialogueTurn(exchange, true);
-    if (selectedTurn?.result?.finishedEarly) markUnusedTurns();
-    if (selectedTurn?.report) showReport(selectedTurn.report);
-    else byId("activity-summary").textContent = selectedTurn?.error ?? "Aucune exécution en cours.";
-    return;
-  }
-  if ((selectedTurn?.mode ?? strategy.value) === "team") {
-    showMissions(selectedTurn);
-    if (selectedTurn?.report) showReport(selectedTurn.report);
-    else byId("activity-summary").textContent = selectedTurn?.error ?? "Aucune exécution en cours.";
-    return;
-  }
-  if ((selectedTurn?.mode ?? strategy.value) === "autonomous") {
-    byId("activity").replaceChildren();
-    byId("activity-summary").textContent = selectedTurn?.error ?? selectedTurn?.product?.summary ?? "Aucune exécution en cours.";
-    return;
-  }
-  byId("activity").replaceChildren(...stageConfig.map(([stage, label]) => {
-    const row = node("li", `${label} · En attente`);
-    row.id = `status-${stage}`;
+  if (!selectedTurn || selectedTurn.mode === "team") showMissions(selectedTurn);
+  else byId("activity").replaceChildren(...[...(selectedTurn.exchanges ?? []), ...(selectedTurn.exchanges?.length ? [] : selectedTurn.report?.stages ?? [])].map((step) => {
+    const failed = step.status !== undefined && step.status !== "succeeded";
+    const row = node("li", `${step.round ? `Tour ${step.round}` : step.stage} · ${step.provider} · ${failed ? "Interrompu" : `${step.durationMs} ms`}`);
+    row.dataset.status = failed ? "failed" : "done";
     return row;
   }));
-  const report = selectedTurn?.report;
-  if (report) {
-    for (const stage of report.stages) {
-      applyEvent({
-        type: stage.status === "succeeded" ? "stage.succeeded" : "stage.failed",
-        stage: stage.stage, provider: stage.provider, durationMs: stage.durationMs,
-      });
-    }
-    showReport(report);
-  } else {
-    byId("activity-summary").textContent = "Aucune exécution en cours.";
-  }
-}
-
-/** Les tours prévus mais inutiles ne doivent pas sembler en attente. */
-function markUnusedTurns() {
-  for (const row of byId("activity").children) {
-    if (!row.dataset.status) row.textContent = row.textContent.replace("En attente", "Non nécessaire");
-  }
-}
-
-function showDialogueTurn(event, completed) {
-  const row = byId(`dialogue-${event.round}-${event.provider}`);
-  if (!row) return;
-  row.dataset.status = completed ? "done" : "active";
-  row.textContent = `Tour ${event.round} · ${event.provider} · ${completed ? `${event.durationMs} ms` : "En cours"}`;
-}
-
-function applyEvent(event) {
-  const row = byId(`status-${event.stage}`);
-  const role = stageConfig.find(([stage]) => stage === event.stage);
-  if (!row || !role) return;
-  const label = `${role[1]} · ${event.provider}`;
-  if (event.type === "stage.started") {
-    row.dataset.status = "active";
-    row.textContent = `${label} · En cours`;
-    byId("activity-summary").textContent = "Workflow en cours…";
-  }
-  if (event.type === "stage.succeeded" || event.type === "stage.failed") {
-    const done = event.type === "stage.succeeded";
-    row.dataset.status = done ? "done" : "failed";
-    row.textContent = `${label} · ${done ? `${event.durationMs} ms` : "Interrompu"}`;
-  }
+  if (selectedTurn?.report) showReport(selectedTurn.report);
+  else byId("activity-summary").textContent = selectedTurn?.error ?? "Aucune exécution en cours.";
 }
 
 function showReport(report) {
@@ -1915,38 +1961,31 @@ async function submit(event, resumed) {
   if (activeRequest || pickingProject || !currentFolder() || !request) return;
   if (!activeThread) {
     // Depuis l'accueil d'un projet, l'envoi crée la conversation.
-    const draft = { text: input.value, consent: writeConsent.checked, target: addressee.value };
+    const draft = { text: input.value, target: addressee.value };
     startConversation(activeSpace.folder, activeSpace);
     input.value = draft.text;
-    writeConsent.checked = draft.consent;
-    if (strategy.value === "team" && draft.target) { activeThread.targetAgentId = draft.target; showTeam(); }
+    if (draft.target) { activeThread.targetAgentId = draft.target; showTeam(); }
     syncControls();
   }
-  const space = spaceOf(activeThread);
+  let space = spaceOf(activeThread);
   if (space?.archived) return;
-  if (space && !sensitiveNames) { setNotice("Redémarrez le serveur Orcheflow : la version en cours d’exécution ne transmet pas encore le contexte des projets."); return; }
-  if (!config) { setNotice(restartNotice); return; }
-  const allowCodexWrite = strategy.value === "dialogue" && writeConsent.checked;
-  const allowProductWrite = strategy.value === "autonomous" && writeConsent.checked;
-  const members = strategy.value === "team" ? participantsOf(space, activeThread) : undefined;
-  if (members && !members.length) { setNotice("Aucun agent ne participe à cette conversation. Activez ou cochez au moins un agent."); return; }
-  const target = members?.find(({ id }) => id === activeThread.targetAgentId);
-  if (members && !supportsPermissions) { setNotice("Redémarrez le serveur Orcheflow : la version en cours d’exécution ne connaît pas encore les permissions de projet."); return; }
-  const permissions = members && permissionsFor(space, activeThread.project?.root);
-  if (strategy.value === "autonomous" && !allowProductWrite) {
-    setNotice("Cochez l’autorisation d’écriture pour lancer le mode Produit autonome.");
-    return;
+  if (!supportsTeams || !supportsPermissions || !sensitiveNames) { setNotice(restartNotice); return; }
+  if (!activeThread.project?.id || activeThread.workspaceMissing) { setNotice("Sélectionnez un dossier de travail accessible avant d’envoyer la demande."); return; }
+  let joinedNotice;
+  if (!space) {
+    const { id, name, root } = activeThread.project;
+    space = folderSpace(root);
+    joinedNotice = space ? `Conversation rattachée au projet « ${space.name} », qui utilise ce dossier.` : `Projet « ${name} » créé pour ce dossier. La conversation y est rattachée.`;
+    space ??= addSpace({ id, name, root });
+    if (!space) return;
+    activeThread.spaceId = space.id;
+    void syncPermissions(space);
+    showTeam();
   }
-  if (allowCodexWrite || allowProductWrite) {
-    const projectName = [activeThread.project?.root, activeThread.project?.path].filter(Boolean).join(activeThread.project?.root?.includes("\\") ? "\\" : "/") || projectSelect.selectedOptions[0]?.textContent || "le dossier sélectionné";
-    const confirmation = allowProductWrite
-      ? `Autoriser Claude à créer et modifier les fichiers de « ${projectName} » durant l’implémentation et jusqu’à ${maxCycles.value} cycle(s) de correction ? Orcheflow exécutera les scripts npm test, typecheck et build déclarés dans ce projet.`
-      : `Autoriser le premier appel Codex à modifier les fichiers de « ${projectName} » pour cette tâche ? Les appels suivants et Claude restent en lecture seule. Les fichiers touchés seront listés dans la réponse.`;
-    if (!window.confirm(confirmation)) {
-      writeConsent.checked = false;
-      return;
-    }
-  }
+  const members = participantsOf(space, activeThread);
+  if (!members.length) { setNotice("Aucun agent ne participe à cette conversation. Activez ou cochez au moins un agent."); return; }
+  const target = members.find(({ id }) => id === activeThread.targetAgentId);
+  const permissions = permissionsFor(space, activeThread.project.root);
   const history = transmittedTurns(activeThread).flatMap((item) => [
     { role: "user", text: item.message.slice(0, 2400) },
     { role: "assistant", text: [
@@ -1954,33 +1993,30 @@ async function submit(event, resumed) {
       ...(item.clarifications ?? []).filter((clarification) => clarification.answerText).map((clarification) => `${clarification.text} — ${clarification.answerText}`),
     ].join("\n").slice(0, 2400) },
   ]);
-  const turn = { message: request, mode: strategy.value === "dialogue" && dialogueMode.value === "autonomous" ? "autonomous-dialogue" : strategy.value, rounds: Number(rounds.value), maxCalls: Number(maxCalls.value), maxCycles: Number(maxCycles.value), exchanges: [] };
+  const turn = { message: request, mode: "team", maxCalls: Number(maxCalls.value), maxCycles: Number(maxCycles.value) };
   turn.consoleEntries = [];
-  if (space) turn.spaceId = space.id;
-  if (members) turn.team = { canWrite: permissions.write, ...(resumed ? { requestKind: resumed.team.requestKind, changedFiles: resumePayload(resumed).changedFiles } : {}), items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
+  turn.spaceId = space.id;
+  turn.team = { canWrite: permissions.write, ...(resumed ? { requestKind: resumed.team.requestKind, changedFiles: resumePayload(resumed).changedFiles, ...(resumed.team.proposalId ? { proposalId: resumed.team.proposalId } : {}) } : {}), items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
   if (target) turn.target = target.name;
   if (resumed) turn.resumed = true;
-  if (!activeThread.project?.id || activeThread.workspaceMissing) { setNotice("Sélectionnez un dossier de travail accessible avant d’envoyer la demande."); return; }
+  if (resumed?.sessionId) turn.sessionId = resumed.sessionId;
   turn.state = "running";
   turn.startedAt = new Date().toISOString();
   activeThread.turns.push(turn);
   if (activeThread.turns.length === 1) activeThread.title = titleFromMessage(turn.message);
-  const settings = { ...(turn.mode === "dialogue" ? { rounds: turn.rounds } : turn.mode === "autonomous-dialogue" ? { maxCalls: turn.maxCalls }
-    : members ? { maxCalls: turn.maxCalls, permissions, ...(resumed ? { resume: resumePayload(resumed) } : {}), agents: teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}) } : getStages()) };
-  if (!members) Object.assign(settings, { roles: {}, models: {} });
-  for (const provider of members ? [] : providers) {
-    const { role, model } = resolveAgent(config, space?.settings, activeThread.settings, provider);
-    settings.roles[provider] = { name: role.name, instructions: role.instructions };
-    settings.models[provider] = model;
-  }
-  const data = { projectId: activeThread.project.id, workspacePath: activeThread.project.path ?? "", message: turn.message, history, mode: turn.mode, allowCodexWrite, allowProductWrite, maxCycles: turn.maxCycles, ...settings, ...(space ? { space: spacePayload(space) } : {}) };
-  writeConsent.checked = false;
+  const data = {
+    projectId: activeThread.project.id, workspacePath: activeThread.project.path ?? "", message: turn.message, history, mode: turn.mode,
+    maxCalls: turn.maxCalls, maxCycles: turn.maxCycles, permissions, agents: teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}),
+    ...(resumed?.team.items?.length ? { resume: resumePayload(resumed) } : {}), ...(supportsSessions && resumed && sessionIdOf(resumed) ? { sessionId: sessionIdOf(resumed) } : {}),
+    space: spacePayload(space),
+  };
   const controller = new AbortController();
   activeRequest = controller;
   if (!resumed) input.value = "";
-  setNotice();
+  setNotice(joinedNotice);
   resetActivity();
   byId("activity-summary").textContent = "Démarrage…";
+  renderWorkspace();
   render();
   scrollToBottom();
   progressClock = setInterval(() => {
@@ -1990,32 +2026,10 @@ async function submit(event, resumed) {
 
   function receive(record) {
     if (record.type === "debug") { logDebug(record, turn); return; }
+    if (record.type === "session") turn.sessionId = record.id;
     if (record.type === "progress") addProgress(turn, record);
     if (record.type === "progress" && record.kind === "step") byId("activity-summary").textContent = record.text;
     if (record.type.startsWith("team.")) receiveTeam(record, turn);
-    if (record.type === "product.status") {
-      turn.productStatus = record.status;
-      if (record.provider) {
-        turn.lastAgentProvider = record.provider;
-        logAgent(record.provider, `${record.status}${record.detail ? ` · ${record.detail}` : ""}`, "info", turn);
-      }
-      byId("activity-summary").textContent = record.detail ? `${record.status} · ${record.detail}` : record.status;
-    }
-    if (record.type === "product.result") {
-      turn.product = record.result;
-      turn.result = record.result;
-      turn.state = record.result.status ?? "completed";
-      byId("activity-summary").textContent = record.result.summary;
-      render();
-    }
-    if (record.type === "event") {
-      applyEvent(record.event);
-      const event = record.event;
-      if (event.type === "stage.started") logAgent(event.provider, `${event.stage} · appel démarré`, "info", turn);
-      if (event.type === "stage.succeeded") logAgent(event.provider, `${event.stage} · réponse reçue en ${event.durationMs} ms`, "info", turn);
-      if (event.type === "stage.failed") logAgent(event.provider, `${event.stage} · ${event.errorCode} après ${event.durationMs} ms`, "error", turn);
-      if (event.type === "stage.retry_scheduled") logAgent(event.provider, `${event.stage} · relance planifiée (${event.nextAttempt})`, "info", turn);
-    }
     if (record.type === "agent.call") {
       turn.agents ??= {};
       turn.agents[record.agent?.id ?? record.provider] = { ...(record.agent ? { name: record.agent.name, extraInstructions: record.agent.instructions } : {}), provider: record.provider, role: record.role?.name, instructions: record.role?.instructions, requestedModel: record.model, usedModels: [] };
@@ -2034,28 +2048,6 @@ async function submit(event, resumed) {
       turn.context = record;
       showContext(record);
     }
-    if (record.type === "turn.started") {
-      turn.pending = record;
-      logAgent(record.provider, `${record.role} · appel démarré`, "info", turn);
-      showDialogueTurn(record, false);
-      byId("activity-summary").textContent = `${record.provider} prépare sa réponse…`;
-      render();
-    }
-    if (record.type === "turn.completed") {
-      turn.pending = undefined;
-      turn.exchanges.push(record);
-      logAgent(record.provider, `${record.role} · réponse reçue en ${record.durationMs} ms`, "info", turn);
-      showDialogueTurn(record, true);
-      render();
-    }
-    if (record.type === "turn.failed") {
-      turn.pending = undefined;
-      const termination = record.launcherTermination === "confirmed" ? " · arrêt confirmé"
-        : record.launcherTermination === "unconfirmed" ? " · arrêt non confirmé" : "";
-      logAgent(record.provider, `${record.role} · ${record.errorCode} après ${record.durationMs} ms${termination}`, "error", turn);
-      const row = byId(`dialogue-${record.round}-${record.provider}`);
-      if (row) { row.dataset.status = "failed"; row.textContent = `Tour ${record.round} · ${record.provider} · Interrompu`; }
-    }
     if (record.type === "question") {
       turn.question = { ...record.question, provider: record.provider, role: record.role, agentName: record.agentName };
       turn.questionAnswered = false;
@@ -2071,21 +2063,16 @@ async function submit(event, resumed) {
       if (clarification) clarification.answerText = turn.questionAnswerText;
       render();
     }
-    if (record.type === "autonomous.status") {
-      turn.autonomousStatus = record.status;
-      byId("activity-summary").textContent = `${record.detail} · ${record.calls} appel(s)`;
-    }
-    if (record.type === "dialogue.finished-early") markUnusedTurns();
     if (record.type === "result") {
       turn.result = record.result;
-      if (turn.mode === "autonomous-dialogue") turn.state = record.result.status;
+      if (turn.result.proposal) proposalViews.delete(turn.result.proposal.id);
     }
     if (record.type === "error") {
       turn.error = record.message;
       turn.projectLockRetained = record.projectLockRetained === true;
       if (record.diagnostic) {
         const diagnostic = record.diagnostic;
-        const who = diagnostic.provider === "Codex" || diagnostic.provider === "Claude" ? diagnostic.provider : turn.lastAgentProvider;
+        const who = diagnostic.provider === "Codex" || diagnostic.provider === "Claude" ? diagnostic.provider : undefined;
         const where = diagnostic.stage ? `${diagnostic.stage} · ` : "";
         const duration = typeof diagnostic.timeoutMs === "number" ? ` · délai ${diagnostic.timeoutMs} ms` : "";
         const exit = typeof diagnostic.exitCode === "number" ? ` · code processus ${diagnostic.exitCode}` : "";
@@ -2095,17 +2082,10 @@ async function submit(event, resumed) {
         if (who && alreadyLogged && termination) logAgent(who, `Processus lanceur${termination}`, "error", turn);
         else if (who && !alreadyLogged) logAgent(who, `${where}${diagnostic.code ?? "Échec"}${duration}${exit}${termination}`, "error", turn);
       }
-      const row = turn.pending && byId(`dialogue-${turn.pending.round}-${turn.pending.provider}`);
-      if (row) {
-        row.dataset.status = "failed";
-        row.textContent = `Tour ${turn.pending.round} · ${turn.pending.provider} · Interrompu`;
-      }
     }
     if (record.report) {
       turn.report = record.report;
-      if (turn.mode !== "autonomous-dialogue" || turn.result?.status === "complete") {
-        turn.state = record.report.status !== "succeeded" ? record.report.status : turn.result?.status === "partial" ? "partial" : "completed";
-      }
+      turn.state = record.report.status !== "succeeded" ? record.report.status : turn.result?.status === "partial" ? "partial" : "completed";
       turn.completedAt = new Date().toISOString();
       showReport(record.report);
       if (turn.projectLockRetained) byId("activity-summary").textContent = "Projet verrouillé après arrêt non confirmé · redémarrez Orcheflow.";
@@ -2143,6 +2123,7 @@ async function submit(event, resumed) {
         ? "Arrêt demandé au serveur." : "Exécution interrompue.");
     }
     activeRequest = undefined;
+    if (controller.signal.aborted && turn.sessionId) stoppingSessions.add(turn.sessionId);
     if (turn.state === "running") turn.state = turn.result ? "completed" : controller.signal.aborted ? "interrupted" : "failed";
     turn.completedAt = new Date().toISOString();
     const before = new Map((turn.filesBefore ?? []).map((file) => [file.path, `${file.size}:${file.modifiedAt}`]));
@@ -2150,12 +2131,12 @@ async function submit(event, resumed) {
     const after = await folderSnapshot().catch(() => []);
     turn.fileReferences = after.filter((file) => before.get(file.path) !== `${file.size}:${file.modifiedAt}`).map((file) => file.path);
     delete turn.filesBefore;
-    if (space && turn.result) {
+    if (turn.result) {
       space.memory = rememberRun(space.memory, {
         // Le titre de la conversation peut venir d'un autre projet; la demande, non.
         date: new Date().toLocaleDateString("sv-SE"), title: titleFromMessage(turn.message),
-        status: { succeeded: "terminé", completed: "terminé", partial: "partiellement satisfait", complete: "critères satisfaits", "needs-input": "intervention requise", "limit-reached": "plafond atteint", "no-progress": "arrêt faute de progrès", failed: "échec" }[turn.state] ?? turn.state,
-        summary: turn.mode === "autonomous" ? `${turn.result.brief.vision} — ${turn.result.summary}` : turn.result.final,
+        status: { succeeded: "terminé", completed: "terminé", partial: "partiellement satisfait", failed: "échec" }[turn.state] ?? turn.state,
+        summary: turn.result.final,
       });
       saveSpacesNow();
     }
@@ -2166,6 +2147,7 @@ async function submit(event, resumed) {
     if (turn.result) showFinal();
     await refreshFiles();
     input.focus({ preventScroll: true });
+    void syncSessions();
   }
 }
 
@@ -2242,9 +2224,6 @@ pickProject.addEventListener("click", async () => {
 for (const [key, control] of Object.entries(settingControls)) {
   control.addEventListener("change", () => {
     saveSettings({ [key]: control.value });
-    showStrategy();
-    if (!activeThread?.turns.length) resetActivity();
-    syncControls();
   });
 }
 byId("new").onclick = () => {
@@ -2310,11 +2289,9 @@ try {
     }
   }
   supportsPermissions = server.supportsPermissions === true;
+  supportsSessions = server.supportsSessions === true;
   supportsTeams = server.supportsTeams === true && Boolean(config);
-  if (supportsTeams && migrateTeams(config, spaces, conversations, new Date().toISOString(), newId)) {
-    // Les conversations d'abord : elles notent leur ancien mode avant que le projet passe au mode Équipe.
-    saveConversationsNow(); saveSpacesNow();
-  }
+  if (supportsTeams && migrateTeams(config, spaces, new Date().toISOString(), newId)) saveSpacesNow();
   for (const space of spaces) {
     try {
       const folder = await restoreFolder(space.folder.root);
@@ -2322,6 +2299,7 @@ try {
       space.folder = folder;
       space.folderMissing = !check.ok;
     } catch { space.folderMissing = true; }
+    await syncPermissions(space);
   }
   if (demoMode) byId("mode-label").textContent = "Démonstration · agents simulés";
   for (const thread of conversations) {

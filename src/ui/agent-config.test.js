@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   CONFIG_STORAGE_KEY, chooseAgentSetting, copyName, createConfig, loadConfig, matchesSearch, mergeModels, migrateRoleNames, modelProblem,
-  parseMarkdown, refreshDefaultRoles, replaceUsage, resolveAgent, resolveSetting, restoreInstructions, roleProblem, saveConfig, usageOf,
+  parseMarkdown, providers, refreshDefaultRoles, replaceUsage, resolveAgent, resolveSetting, restoreInstructions, roleProblem, saveConfig, usageOf,
 } from "../../web/conversation-store.js";
 import { commonInstructions, modelPattern } from "../agent-role.ts";
 import { defaultRoles } from "../default-roles.ts";
@@ -14,11 +14,11 @@ function memoryStorage(initial = {}) {
   return { getItem(key) { return values.get(key) ?? null; }, setItem(key, value) { values.set(key, value); } };
 }
 
-test("rôles prédéfinis : les 22 rôles sont complets, distincts et valides", () => {
+test("rôles prédéfinis : les 23 rôles sont complets, distincts et valides", () => {
   assert.deepEqual(defaultRoles.map(({ name }) => name), [
     "Product Owner", "Product Manager", "Business Analyst", "UX Designer", "UI Designer", "Directeur artistique", "Tech Lead", "Architecte logiciel",
     "Développeur Frontend", "Développeur Backend", "Développeur Full Stack", "Code Reviewer", "AI Engineer", "Prompt Engineer", "AI Evaluator",
-    "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Technical Writer", "Assistant polyvalent",
+    "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Technical Writer", "Rédacteur LinkedIn", "Assistant polyvalent",
   ]);
   const config = fresh();
   for (const role of config.roles) {
@@ -31,8 +31,8 @@ test("rôles prédéfinis : les 22 rôles sont complets, distincts et valides", 
     for (const rule of commonInstructions.split("\n").filter((line) => line.startsWith("- "))) assert.ok(!role.instructions.includes(rule), `${role.name} : ${rule}`);
     assert.equal(role.createdAt, now);
   }
-  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 22);
-  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 22);
+  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 23);
+  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 23);
   for (const provider of ["Codex", "Claude"]) assert.ok(config.roles.some(({ id }) => id === config.defaults.roleIds[provider]));
 });
 
@@ -64,6 +64,35 @@ test("mise à jour : seuls les rôles prédéfinis jamais modifiés reçoivent l
   assert.deepEqual(find("tech-lead"), { ...preset("tech-lead"), createdAt: now, updatedAt: now });
   restoreInstructions(find("qa-engineer"), preset("qa-engineer"), "2026-12-31T13:00:00Z");
   assert.deepEqual(find("qa-engineer"), { ...preset("qa-engineer"), name: "Ma QA", createdAt: now, updatedAt: "2026-12-31T13:00:00Z" });
+});
+
+test("nouveau rôle prédéfini : ajouté une fois à une bibliothèque déjà enregistrée, sans toucher au reste", () => {
+  const later = "2027-01-01T10:00:00Z";
+  // Bibliothèque enregistrée avant ce rôle : elle ne sait pas encore quels rôles elle a reçus.
+  const saved = () => {
+    const { presetIds: _, ...config } = createConfig(structuredClone(defaultRoles.filter(({ id }) => id !== "redacteur-linkedin")), now);
+    config.roles = config.roles.filter(({ id }) => id !== "enseignant");
+    Object.assign(config.roles.find(({ id }) => id === "tech-lead"), { instructions: "Mes consignes", updatedAt: later });
+    return config;
+  };
+  const config = saved();
+  const before = structuredClone(config.roles);
+  assert.equal(refreshDefaultRoles(config, defaultRoles, later), true);
+  assert.deepEqual(config.roles, [...before, { ...defaultRoles.find(({ id }) => id === "redacteur-linkedin"), createdAt: later, updatedAt: later }]);
+  assert.equal(refreshDefaultRoles(config, defaultRoles, later), false);
+  // Supprimé ensuite, il ne revient pas, même après un enregistrement.
+  config.roles = config.roles.filter(({ id }) => id !== "redacteur-linkedin");
+  const storage = memoryStorage();
+  saveConfig(storage, config);
+  const reloaded = loadConfig(storage);
+  assert.equal(refreshDefaultRoles(reloaded, defaultRoles, later), false);
+  assert.deepEqual(reloaded.roles, before);
+  // Un rôle personnel de même nom reste seul et intact.
+  const named = saved();
+  named.roles.push({ id: "x", name: "redacteur linkedin", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now });
+  const mine = structuredClone(named.roles);
+  refreshDefaultRoles(named, defaultRoles, later);
+  assert.deepEqual(named.roles, mine);
 });
 
 test("aperçu Markdown : titres, listes, paragraphes et texte brut", () => {
@@ -126,15 +155,13 @@ test("héritage : conversation, puis projet, puis Orcheflow, puis fournisseur", 
 
 test("suppression d’un rôle utilisé : usages signalés puis remplacés, historique intact", () => {
   const config = fresh();
-  const spaces = [{ name: "P", settings: { roleIds: { Codex: "product-owner" } } }, { name: "Q", settings: {} }];
+  const spaces = [{ name: "P", agents: [{ name: "Paul", provider: "Codex", roleId: "product-owner", model: "" }] }, { name: "Q", agents: [] }];
   const turns = [{ agents: { Codex: { role: "Product Owner", instructions: "Anciennes" } } }];
-  const threads = [{ title: "T", settings: { roleIds: { Codex: "product-owner", Claude: "product-owner" } }, turns }];
-  const usage = usageOf(config, spaces, threads, "roleIds", "product-owner");
-  assert.deepEqual([usage.defaults, usage.projects.length, usage.conversations.length], [true, 1, 1]);
-  replaceUsage(config, spaces, threads, "roleIds", "product-owner", "tech-lead");
-  assert.deepEqual(threads[0].settings.roleIds, { Codex: "tech-lead", Claude: "tech-lead" });
-  assert.equal(spaces[0].settings.roleIds.Codex, "tech-lead");
-  assert.deepEqual(spaces[1].settings, {});
+  const threads = [{ title: "T", turns }];
+  const usage = usageOf(config, spaces, "roleIds", "product-owner");
+  assert.deepEqual([usage.defaults, usage.agents.map(({ agent, space }) => [agent.name, space.name])], [true, [["Paul", "P"]]]);
+  replaceUsage(config, spaces, "roleIds", "product-owner", "tech-lead");
+  assert.deepEqual(spaces.map(({ agents }) => agents.map(({ roleId }) => roleId)), [["tech-lead"], []]);
   assert.deepEqual(config.defaults.roleIds, { Codex: "tech-lead", Claude: "developpeur-full-stack" });
   assert.equal(threads[0].turns[0].agents.Codex.instructions, "Anciennes");
 });
@@ -149,9 +176,9 @@ test("modèles : identifiants validés, fournisseurs séparés, liste locale fus
   assert.equal(modelProblem(config, "Codex", "opus", modelPattern.source), undefined);
   assert.equal(mergeModels(config, "Codex", [{ id: "gpt-6.2-sol", label: "Autre" }, { id: "gpt-6-luna", label: "Luna" }]), 1);
   assert.deepEqual(config.models.Codex.map(({ label }) => label), ["GPT-6.2-Sol", "Luna"]);
-  const threads = [{ settings: { models: { Codex: "gpt-6.2-sol", Claude: "gpt-6.2-sol" } } }];
-  replaceUsage(config, [], threads, "models", "gpt-6.2-sol", undefined, "Codex");
-  assert.deepEqual(threads[0].settings.models, { Claude: "gpt-6.2-sol" });
+  const spaces = [{ agents: providers.map((provider) => ({ provider, model: "gpt-6.2-sol" })) }];
+  replaceUsage(config, spaces, "models", "gpt-6.2-sol", undefined, "Codex");
+  assert.deepEqual(spaces[0].agents.map(({ model }) => model), ["", "gpt-6.2-sol"]);
   assert.equal(config.defaults.models.Codex, "");
 });
 
@@ -165,7 +192,7 @@ test("migration : les rôles saisis avant la bibliothèque sont conservés", () 
   migrateRoleNames(config, owners, now, () => `new-${++count}`);
   assert.deepEqual(owners[0].settings, { mode: "autonomous", roleIds: { Codex: "product-owner", Claude: "developpeur-full-stack" } });
   assert.deepEqual(owners[1].settings, { roleIds: { Codex: "new-1", Claude: "new-1" } });
-  assert.equal(config.roles.length, 23);
+  assert.equal(config.roles.length, 24);
   assert.equal(roleProblem(config, config.roles.at(-1), "new-1"), undefined);
   assert.deepEqual(owners.slice(2), [{ settings: {} }, {}]);
 });

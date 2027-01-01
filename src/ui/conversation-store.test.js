@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  CONVERSATION_STORAGE_KEY, SPACE_STORAGE_KEY, loadConversations, loadSpaces, memoryTemplate, plainTitle, referenceProblem,
+  CONVERSATION_STORAGE_KEY, SPACE_STORAGE_KEY, applySession, canResume, sessionIdOf, sessionTurns, loadConversations, loadSpaces, memoryTemplate, plainTitle, referenceProblem,
   rememberRun, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns,
 } from "../../web/conversation-store.js";
 
@@ -100,4 +100,27 @@ test("projets : la mémoire reçoit un résultat court, garde dix entrées et pr
   assert.match(rememberRun("", run(1)), /^## État d’avancement\n- 2026/);
   const full = "z".repeat(spaceLimits.memory - 10);
   assert.equal(rememberRun(full, run(1)), full);
+});
+
+test("une session reprise ailleurs met à jour le dernier tour qui la montre, sans perdre ce que le navigateur est seul à savoir", () => {
+  const session = { id: "s1", revision: 9, origin: "terminal", state: "completed", createdAt: "2026-01-01T10:00:00.000Z", updatedAt: "2026-01-01T11:00:00.000Z", message: "Corrige", permissions: { write: true },
+    requestKind: "bugfix", items: [{ id: "E1", status: "met" }], missions: [{ id: "M1", agent: { id: "a1", name: "Alice" }, status: "done" }], changedFiles: ["a.js"], maxCalls: 10, maxCycles: 2,
+    result: { status: "succeeded", proposal: { id: "s1", files: [{ path: "a.js", decision: "applied" }] } } };
+  // Tour enregistré avant les sessions : seul l'identifiant de la proposition est connu.
+  const old = { mode: "team", message: "Corrige", team: { proposalId: "s1", items: [], missions: [], agents: {}, colors: {} } };
+  const last = { mode: "team", message: "Corrige", sessionId: "s1", state: "interrupted", error: "Arrêt", progress: [{ text: "Début" }], spaceId: "p1", team: { items: [], missions: [], agents: { a2: "Bob" }, colors: { a1: "#fff" } } };
+  const turns = sessionTurns({ turns: [old, { mode: "dialogue" }, last] });
+  assert.deepEqual([...turns.entries()], [["s1", last]]);
+  assert.equal(sessionIdOf(old), "s1");
+  assert.equal(canResume(last), true);
+  applySession(last, session);
+  assert.deepEqual([last.state, last.error, last.result.proposal.files[0].decision], ["completed", undefined, "applied"]);
+  assert.deepEqual([last.spaceId, last.progress.length, last.team.colors, last.team.agents], ["p1", 1, { a1: "#fff" }, { a1: "Alice", a2: "Bob" }]);
+  assert.equal(canResume(last), false);
+  const opened = applySession({}, { ...session, state: "interrupted", result: undefined, items: [], requestKind: undefined });
+  assert.match(opened.error, /interrompu/);
+  assert.equal(canResume(opened), true);
+  const same = JSON.stringify(opened);
+  applySession(opened, { ...session, state: "interrupted", result: undefined, items: [], requestKind: undefined });
+  assert.equal(JSON.stringify(opened), same);
 });
