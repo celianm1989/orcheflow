@@ -118,7 +118,7 @@ const maxExcerptChars = 30_000;
 const maxDiffChars = 30_000;
 const testFile = /(^|\/)(tests?|__tests__|specs?|e2e)\/|[._-](test|spec)\.[cm]?[jt]sx?$/i;
 /** L'analyse va de préférence à un rôle qui cadre. À défaut, au premier agent de l'équipe. */
-const planningRoles = [/product owner/i, /product manager|business analyst/i, /tech lead|architecte|chef de projet/i];
+const planningRoles = [/product owner/i, /product manager|business analyst/i, /tech lead|architect|chef de projet/i];
 
 export function chooseCoordinator(agents: readonly TeamAgent[]): TeamAgent {
   for (const pattern of planningRoles) {

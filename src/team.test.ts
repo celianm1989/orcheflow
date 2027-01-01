@@ -359,6 +359,7 @@ test("configuration : l'équipe reçue est validée entièrement", () => {
   for (const bad of [[], [valid, valid], [{ ...valid, provider: "Autre" }], [{ ...valid, model: "--flag" }], [{ ...valid, name: " " }], [{ ...valid, role: { name: "Dev" } }],
     [{ ...valid, instructions: "x".repeat(4_001) }], Array.from({ length: 21 }, (_, index) => ({ ...valid, id: `a-${index}` }))]) assert.equal(parseTeam(bad), undefined);
   assert.equal(chooseCoordinator([alice, victor, arthur]).id, "Arthur");
+  assert.equal(chooseCoordinator([alice, { ...sophie, role: { ...sophie.role, name: "AI Architect" } }]).id, "Sophie");
   assert.equal(chooseCoordinator([alice, sophie]).id, "Alice");
 });
 

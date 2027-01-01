@@ -143,7 +143,7 @@ Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre trois rubri
 
 ### Rôles
 
-Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 23 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
+Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 24 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
 
 Les profils fournis suivent tous le même plan : mission, expertises, responsabilités, informations nécessaires, méthode de travail, livrables, critères de qualité et limites. Dans la fiche d’un rôle, **Aperçu** affiche les titres, les listes, le gras et le code en ligne ; les autres marques Markdown restent en texte.
 

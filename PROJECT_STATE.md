@@ -241,3 +241,9 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - La bibliothèque retient les rôles prédéfinis déjà reçus (`presetIds`). Un nouveau rôle s’ajoute donc une fois à une bibliothèque existante ; un rôle supprimé ne revient pas.
 - Vérifications : 221 tests simulés et typecheck réussis ; un test de fermeture de processus Windows a échoué sous charge, puis réussi seul. Ajout à une bibliothèque déjà enregistrée vérifié dans un navigateur. Aucun appel LLM réel.
 - Limites : qualité des posts non essayée avec de vrais agents. Une demande comme « Crée le post du projet X » est prise pour une réalisation de fichiers ; « Rédige un post… » ne l’est pas.
+
+## Rôle AI Architect — 1er janvier 2027
+
+- 24e rôle prédéfini, `ai-architect`, sans lien avec un projet particulier. Il s’ajoute une fois aux bibliothèques existantes, comme le rédacteur LinkedIn.
+- Sans Product Owner, Product Manager ni Business Analyst dans l’équipe, il peut prendre l’analyse de la demande, comme Tech Lead et Architecte logiciel.
+- Vérifications : 221 tests simulés, lancés fichier par fichier, et typecheck réussis. Aucun appel LLM réel ; profil non essayé avec de vrais agents.

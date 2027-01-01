@@ -14,10 +14,10 @@ function memoryStorage(initial = {}) {
   return { getItem(key) { return values.get(key) ?? null; }, setItem(key, value) { values.set(key, value); } };
 }
 
-test("rôles prédéfinis : les 23 rôles sont complets, distincts et valides", () => {
+test("rôles prédéfinis : les 24 rôles sont complets, distincts et valides", () => {
   assert.deepEqual(defaultRoles.map(({ name }) => name), [
     "Product Owner", "Product Manager", "Business Analyst", "UX Designer", "UI Designer", "Directeur artistique", "Tech Lead", "Architecte logiciel",
-    "Développeur Frontend", "Développeur Backend", "Développeur Full Stack", "Code Reviewer", "AI Engineer", "Prompt Engineer", "AI Evaluator",
+    "Développeur Frontend", "Développeur Backend", "Développeur Full Stack", "Code Reviewer", "AI Architect", "AI Engineer", "Prompt Engineer", "AI Evaluator",
     "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Technical Writer", "Rédacteur LinkedIn", "Assistant polyvalent",
   ]);
   const config = fresh();
@@ -31,8 +31,8 @@ test("rôles prédéfinis : les 23 rôles sont complets, distincts et valides", 
     for (const rule of commonInstructions.split("\n").filter((line) => line.startsWith("- "))) assert.ok(!role.instructions.includes(rule), `${role.name} : ${rule}`);
     assert.equal(role.createdAt, now);
   }
-  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 23);
-  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 23);
+  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 24);
+  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 24);
   for (const provider of ["Codex", "Claude"]) assert.ok(config.roles.some(({ id }) => id === config.defaults.roleIds[provider]));
 });
 
@@ -68,9 +68,10 @@ test("mise à jour : seuls les rôles prédéfinis jamais modifiés reçoivent l
 
 test("nouveau rôle prédéfini : ajouté une fois à une bibliothèque déjà enregistrée, sans toucher au reste", () => {
   const later = "2027-01-01T10:00:00Z";
-  // Bibliothèque enregistrée avant ce rôle : elle ne sait pas encore quels rôles elle a reçus.
+  const added = ["ai-architect", "redacteur-linkedin"];
+  // Bibliothèque enregistrée avant ces rôles : elle ne sait pas encore quels rôles elle a reçus.
   const saved = () => {
-    const { presetIds: _, ...config } = createConfig(structuredClone(defaultRoles.filter(({ id }) => id !== "redacteur-linkedin")), now);
+    const { presetIds: _, ...config } = createConfig(structuredClone(defaultRoles.filter(({ id }) => !added.includes(id))), now);
     config.roles = config.roles.filter(({ id }) => id !== "enseignant");
     Object.assign(config.roles.find(({ id }) => id === "tech-lead"), { instructions: "Mes consignes", updatedAt: later });
     return config;
@@ -78,18 +79,24 @@ test("nouveau rôle prédéfini : ajouté une fois à une bibliothèque déjà e
   const config = saved();
   const before = structuredClone(config.roles);
   assert.equal(refreshDefaultRoles(config, defaultRoles, later), true);
-  assert.deepEqual(config.roles, [...before, { ...defaultRoles.find(({ id }) => id === "redacteur-linkedin"), createdAt: later, updatedAt: later }]);
+  assert.deepEqual(config.roles, [...before, ...defaultRoles.filter(({ id }) => added.includes(id)).map((role) => ({ ...role, createdAt: later, updatedAt: later }))]);
   assert.equal(refreshDefaultRoles(config, defaultRoles, later), false);
-  // Supprimé ensuite, il ne revient pas, même après un enregistrement.
-  config.roles = config.roles.filter(({ id }) => id !== "redacteur-linkedin");
+  // Supprimés ensuite, ils ne reviennent pas, même après un enregistrement.
+  config.roles = config.roles.filter(({ id }) => !added.includes(id));
   const storage = memoryStorage();
   saveConfig(storage, config);
   const reloaded = loadConfig(storage);
   assert.equal(refreshDefaultRoles(reloaded, defaultRoles, later), false);
   assert.deepEqual(reloaded.roles, before);
+  // Une bibliothèque qui a déjà reçu le rédacteur LinkedIn ne reçoit que l'architecte.
+  const recent = createConfig(structuredClone(defaultRoles.filter(({ id }) => id !== "ai-architect")), now);
+  const count = recent.roles.length;
+  assert.equal(refreshDefaultRoles(recent, defaultRoles, later), true);
+  assert.deepEqual(recent.roles.slice(count).map(({ id }) => id), ["ai-architect"]);
   // Un rôle personnel de même nom reste seul et intact.
   const named = saved();
-  named.roles.push({ id: "x", name: "redacteur linkedin", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now });
+  named.roles.push({ id: "x", name: "redacteur linkedin", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now },
+    { id: "y", name: "ai architect", category: "Moi", description: "d", instructions: "i", createdAt: now, updatedAt: now });
   const mine = structuredClone(named.roles);
   refreshDefaultRoles(named, defaultRoles, later);
   assert.deepEqual(named.roles, mine);
@@ -192,7 +199,7 @@ test("migration : les rôles saisis avant la bibliothèque sont conservés", () 
   migrateRoleNames(config, owners, now, () => `new-${++count}`);
   assert.deepEqual(owners[0].settings, { mode: "autonomous", roleIds: { Codex: "product-owner", Claude: "developpeur-full-stack" } });
   assert.deepEqual(owners[1].settings, { roleIds: { Codex: "new-1", Claude: "new-1" } });
-  assert.equal(config.roles.length, 24);
+  assert.equal(config.roles.length, defaultRoles.length + 1);
   assert.equal(roleProblem(config, config.roles.at(-1), "new-1"), undefined);
   assert.deepEqual(owners.slice(2), [{ settings: {} }, {}]);
 });
