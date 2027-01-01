@@ -91,18 +91,32 @@ test("équipes prédéfinies : complètes, avec les rôles de la bibliothèque, 
   const { config, newId } = setup();
   config.models.Codex.push({ id: "gpt-6.2-sol", label: "Sol" });
   const library = createLibrary();
+  assert.ok(defaultTeams.some(({ id }) => id === library.newProjectTeamId));
   assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), true);
   const names = (id) => library.teams.find((team) => team.id === id).agents.map(({ name }) => name);
-  assert.deepEqual(library.teams.map(({ name }) => name), ["Software Engineering", "AI Engineering", "Product Management", "Product Design", "Quality Engineering", "Learning & Education", "Security & Architecture", "Technical Documentation"]);
-  assert.deepEqual(names("software-engineering"), ["Product Owner", "Tech Lead", "Développeur Full Stack", "QA Engineer"]);
-  assert.deepEqual(names("learning-education"), ["Ingénieur pédagogique", "Enseignant", "UI Designer"]);
+  assert.deepEqual(library.teams.map(({ name }) => name), ["Software Delivery Team", "AI Engineering Team", "Product Strategy Team", "Digital Product Design Team", "Quality Engineering Team",
+    "Architecture & Security Team", "Learning Experience Team", "Creative Studio Team", "Technical Documentation Team", "AI Agent Development Team", "Rapid Prototyping Team", "Software Modernization Team",
+    "Full Product Delivery Team", "Technical Advisory Team", "Business Process Automation Team", "Tech Team"]);
+  assert.deepEqual(library.teams.map(({ agents }) => agents.length), [5, 5, 3, 4, 4, 4, 5, 3, 3, 4, 3, 4, 8, 3, 4, 6]);
+  assert.deepEqual(names("software-delivery"), ["Product Owner", "Technical Lead", "Software Engineer", "Quality Engineer", "Technical Reviewer"]);
   for (const team of library.teams) {
     assert.equal(teamProblem(library, team, team.id), undefined, team.name);
-    for (const agent of team.agents) assert.equal(agentProblem(config, team, agent, agent.id), undefined, `${team.name} ${agent.name}`);
+    for (const field of ["localName", "description", "category", "icon", "color", "instructions", "deliverables", "successCriteria"]) assert.ok(team[field], `${team.name} ${field}`);
+    for (const agent of team.agents) {
+      assert.equal(agentProblem(config, team, agent, agent.id), undefined, `${team.name} ${agent.name}`);
+      assert.ok(agent.instructions);
+      assert.equal(agent.model, config.defaults.models[agent.provider]);
+    }
+    // Le serveur accepte chaque équipe telle que le navigateur l'envoie, livrables et critères compris.
+    const sent = send({ config }, team.agents.map((agent) => ({ ...agent, team })));
+    assert.deepEqual([sent.length, sent[0].team.deliverables, sent[0].team.successCriteria], [team.agents.length, team.deliverables, team.successCriteria]);
   }
+  const [agent] = library.teams[0].agents;
+  const payload = teamPayload(config, [{ ...agent, team: library.teams[0] }]);
+  for (const deliverables of [3, "x".repeat(teamLimits.deliverables + 1)]) assert.equal(parseTeam(payload.agents, [{ ...payload.teams[0], deliverables }]), undefined);
   const ids = library.teams.flatMap(({ agents }) => agents.map(({ id }) => id));
   assert.equal(new Set(ids).size, ids.length);
-  library.teams = library.teams.filter(({ id }) => id !== "product-design");
+  library.teams = library.teams.filter(({ id }) => id !== "creative-studio");
   library.teams[0].name = "Mon équipe";
   const storage = memoryStorage();
   saveLibrary(storage, library);
@@ -110,9 +124,39 @@ test("équipes prédéfinies : complètes, avec les rôles de la bibliothèque, 
   assert.equal(refreshDefaultTeams(reloaded, defaultTeams, config, now, newId), false);
   assert.deepEqual(reloaded, library);
   // Une équipe personnelle de même nom reste seule.
-  const mine = { ...createLibrary(), teams: [createTeam({ name: "ai engineering" }, now, "x")] };
+  const mine = { ...createLibrary(), teams: [createTeam({ name: "ai engineering team" }, now, "x")] };
   refreshDefaultTeams(mine, defaultTeams, config, now, newId);
-  assert.equal(mine.teams.filter(({ name }) => /^ai engineering$/i.test(name)).length, 1);
+  assert.equal(mine.teams.filter(({ name }) => /^ai engineering team$/i.test(name)).length, 1);
+});
+
+test("équipes prédéfinies : les anciennes versions sont mises à jour, sauf si elles ont été modifiées ou supprimées", () => {
+  const { config, newId } = setup();
+  const library = createLibrary();
+  const replaced = defaultTeams.filter(({ replaces }) => replaces).map(({ replaces }) => replaces);
+  for (const { id, roleIds } of replaced) {
+    const team = createTeam({ name: `Ancienne ${id}`, category: "C", mission: "M" }, now, id);
+    for (const roleId of roleIds) team.agents.push(createAgent(team, { name: roleId, roleId }, now, `${id}-${roleId}`));
+    library.teams.push(team); library.presetIds.push(id);
+  }
+  assert.equal(replaced.length, 9);
+  const team = (id) => library.teams.find((item) => item.id === id);
+  Object.assign(team("ai-engineering"), { mission: "La mienne", updatedAt: "2027-01-01T00:00:00Z" });
+  // Un rôle remplacé dans toute la bibliothèque compte aussi comme une modification.
+  replaceUsage(config, library, "roleIds", "technical-writer", "tech-lead");
+  library.teams = library.teams.filter(({ id }) => id !== "product-design");
+  const kept = structuredClone([team("ai-engineering"), team("technical-documentation")]);
+  assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), true);
+  // Intacte : même identifiant pour les projets, mêmes identifiants pour les agents de même rôle.
+  const software = team("software-engineering");
+  assert.deepEqual([software.name, software.agents.slice(0, 4).map(({ id }) => id), team("software-delivery")],
+    ["Software Delivery Team", ["product-owner", "tech-lead", "developpeur-full-stack", "qa-engineer"].map((roleId) => `software-engineering-${roleId}`), undefined]);
+  assert.deepEqual([team("ai-engineering"), team("technical-documentation")], kept);
+  assert.ok(team("ai-engineering-team") && team("technical-documentation-team"));
+  assert.equal(team("digital-product-design"), undefined);
+  assert.equal(library.teams.length, 7 + 2 + 8);
+  const before = structuredClone(library);
+  assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), false);
+  assert.deepEqual(library, before);
 });
 
 test("associations : une équipe dans plusieurs projets, plusieurs équipes dans un projet, sans copie", () => {

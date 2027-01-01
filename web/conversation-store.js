@@ -266,7 +266,7 @@ export function chooseAgentSetting(settings, field, provider, value) {
 /** Les équipes forment une bibliothèque commune : un projet en garde seulement les identifiants. */
 export const TEAM_STORAGE_KEY = "orcheflow.teams.v1";
 /** Le serveur contrôle les mêmes limites. Le nombre d'agents, lui, n'est pas limité. */
-export const teamLimits = { name: 60, category: 60, description: 300, mission: 600, instructions: 4_000 };
+export const teamLimits = { name: 60, localName: 80, category: 60, description: 300, mission: 600, instructions: 4_000, deliverables: 1_000, successCriteria: 1_000 };
 export const agentLimits = { name: 60, description: 300, instructions: 4_000 };
 export const agentColors = ["#93bc8f", "#dfab83", "#8fb4d9", "#d69ac3", "#d8c56f", "#7cc7bb", "#b5a3e0", "#e08c8c"];
 
@@ -287,10 +287,10 @@ export function saveLibrary(storage, library) {
 }
 
 /** `newProjectTeamId` : équipe associée à un nouveau projet. */
-export const createLibrary = () => ({ teams: [], presetIds: [], newProjectTeamId: "software-engineering" });
+export const createLibrary = () => ({ teams: [], presetIds: [], newProjectTeamId: "software-delivery" });
 
 export function createTeam(values, now, id) {
-  return { name: "", description: "", mission: "", category: "", icon: "🤝", color: "#8fb4d9", instructions: "", agents: [], ...values, id, createdAt: now, updatedAt: now };
+  return { name: "", localName: "", description: "", mission: "", category: "", icon: "🤝", color: "#8fb4d9", instructions: "", deliverables: "", successCriteria: "", agents: [], ...values, id, createdAt: now, updatedAt: now };
 }
 
 export function createAgent(team, values, now, id) {
@@ -298,21 +298,32 @@ export function createAgent(team, values, now, id) {
     color: agentColors[(team.agents?.length ?? 0) % agentColors.length], ...values, id, createdAt: now, updatedAt: now };
 }
 
-/** Ajoute les équipes prédéfinies jamais reçues. Une équipe supprimée ou modifiée n'est ni recréée ni écrasée. */
+/** Ajoute les équipes prédéfinies jamais reçues. Une équipe supprimée ou modifiée n'est ni recréée ni écrasée.
+ * Celle qui en remplace une ancienne (`replaces`) la met à jour sur place si elle est intacte, s'ajoute à côté si elle a été modifiée, et reste absente si elle a été supprimée. */
 export function refreshDefaultTeams(library, defaultTeams, config, now, newId) {
   let changed = false;
-  for (const { agents, ...preset } of defaultTeams) {
+  for (const { agents, replaces, ...preset } of defaultTeams) {
     if (library.presetIds.includes(preset.id)) continue;
     library.presetIds.push(preset.id);
     changed = true;
     if (library.teams.some((team) => team.id === preset.id || fold(team.name) === fold(preset.name))) continue;
-    const team = createTeam(preset, now, preset.id);
-    for (const { roleId, provider } of agents) {
+    const old = replaces && library.teams.find(({ id }) => id === replaces.id);
+    if (replaces && !old && library.presetIds.includes(replaces.id)) continue;
+    // Un rôle remplacé dans toute la bibliothèque ne change pas la date de l'équipe : les rôles sont comparés aussi.
+    const upgraded = old && untouched(old) && old.agents.map(({ roleId }) => roleId).join() === replaces.roleIds.join() ? old : undefined;
+    // L'identifiant reste celui que connaissent les projets et les conversations.
+    const team = createTeam(preset, now, upgraded?.id ?? preset.id);
+    const previous = [...upgraded?.agents ?? []];
+    for (const { roleId, provider, name, instructions } of agents) {
       // Un rôle que l'utilisateur a supprimé n'est pas remis dans sa bibliothèque.
       const role = config.roles.find(({ id }) => id === roleId);
-      if (role) team.agents.push(createAgent(team, { name: role.name.slice(0, agentLimits.name), provider, model: config.defaults.models[provider] ?? "", roleId }, now, newId()));
+      if (!role) continue;
+      // L'agent de même rôle garde son identifiant : une conversation peut l'avoir choisi.
+      const index = previous.findIndex((agent) => agent.roleId === roleId);
+      const id = index < 0 ? newId() : previous.splice(index, 1)[0].id;
+      team.agents.push(createAgent(team, { name, provider, model: config.defaults.models[provider] ?? "", roleId, instructions }, now, id));
     }
-    library.teams.push(team);
+    if (upgraded) library.teams[library.teams.indexOf(upgraded)] = team; else library.teams.push(team);
   }
   return changed;
 }
@@ -320,7 +331,7 @@ export function refreshDefaultTeams(library, defaultTeams, config, now, newId) {
 /** Motif de refus d'une équipe, ou undefined si elle convient. */
 export function teamProblem(library, values, id) {
   for (const [field, label] of [["name", "un nom"], ["category", "une catégorie"], ["mission", "une mission collective"]]) if (!values[field]?.trim()) return `Indiquez ${label}.`;
-  for (const [field, label] of [["name", "Le nom"], ["category", "La catégorie"], ["description", "La description"], ["mission", "La mission"], ["instructions", "Les instructions complémentaires"]]) {
+  for (const [field, label] of [["name", "Le nom"], ["category", "La catégorie"], ["description", "La description"], ["mission", "La mission"], ["instructions", "Les instructions collectives"], ["localName", "Le nom français"], ["deliverables", "Les livrables"], ["successCriteria", "Les critères de réussite"]]) {
     if ((values[field] ?? "").length > teamLimits[field]) return `${label} dépasse ${teamLimits[field]} caractères.`;
   }
   const twin = library.teams.find((team) => team.id !== id && fold(team.name) === fold(values.name));
@@ -446,10 +457,14 @@ export function teamUsage(library, spaces, conversations, teamId) {
   };
 }
 
+/** Ce que les agents et l'historique reçoivent d'une équipe. Une équipe antérieure peut n'avoir ni livrables ni critères. */
+const teamBrief = ({ id, name, mission, instructions, deliverables, successCriteria }) =>
+  ({ id, name, mission, instructions, ...(deliverables ? { deliverables } : {}), ...(successCriteria ? { successCriteria } : {}) });
+
 /** Copie figée des équipes et de leurs participants, gardée par le tour : l'historique ne suit pas les modifications. */
 export function teamSnapshot(config, members) {
   return [...new Set(members.map(({ team }) => team))].map((team) => ({
-    id: team.id, name: team.name, mission: team.mission, instructions: team.instructions,
+    ...teamBrief(team),
     agents: members.filter((member) => member.team === team).map(({ id, name, provider, model, roleId }) => ({ id, name, provider, model, role: config.roles.find((role) => role.id === roleId)?.name ?? "" })),
   }));
 }
@@ -506,7 +521,7 @@ export function resumePayload({ team, result }) {
 /** Configuration envoyée au serveur, qui la valide à nouveau. Chaque équipe n'est transmise qu'une fois. */
 export function teamPayload(config, members) {
   return {
-    teams: [...new Set(members.map(({ team }) => team))].map(({ id, name, mission, instructions }) => ({ id, name, mission, instructions })),
+    teams: [...new Set(members.map(({ team }) => team))].map(teamBrief),
     agents: members.map(({ id, name, description, provider, model, roleId, instructions, team }) => {
       const { name: roleName, description: roleDescription, instructions: roleInstructions } = config.roles.find((role) => role.id === roleId) ?? {};
       return { id, name, description, provider, model, instructions, teamId: team.id, role: { name: roleName, description: roleDescription, instructions: roleInstructions } };

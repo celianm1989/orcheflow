@@ -3,7 +3,7 @@ import { validQuestion, type DialogueQuestion } from "./dialogue.js";
 import { isRecord, type Provider } from "./errors.js";
 
 /** Équipe d'un agent, telle que configurée au lancement. Elle sert dans plusieurs projets : rien de propre à un projet n'y figure. */
-export interface AgentTeam { id: string; name: string; mission: string; instructions: string }
+export interface AgentTeam { id: string; name: string; mission: string; instructions: string; deliverables?: string; successCriteria?: string }
 
 /** Agent d'une équipe, tel que configuré au lancement. Le navigateur conserve les équipes ; une session garde celles qu'elle a utilisées. */
 export interface TeamAgent {
@@ -22,7 +22,7 @@ export interface TeamAgent {
 }
 
 /** Le nombre d'agents n'est pas limité : seule la taille de la requête l'est. */
-export const teamLimits = { name: 60, description: 300, mission: 600, instructions: 4_000 };
+export const teamLimits = { name: 60, description: 300, mission: 600, instructions: 4_000, deliverables: 1_000, successCriteria: 1_000 };
 
 const itemTypes = ["objective", "question", "feature", "quality", "constraint", "prohibition", "condition", "expectation",
   "preference", "deliverable", "acceptance", "explanation", "decision"] as const;
@@ -117,7 +117,14 @@ function parseTeams(value: unknown): Map<string, AgentTeam> | undefined {
     if (!isRecord(item) || !validId(item.id) || teams.has(item.id) || typeof item.name !== "string" || !item.name.trim() || item.name.length > teamLimits.name ||
         typeof item.mission !== "string" || item.mission.length > teamLimits.mission ||
         typeof item.instructions !== "string" || item.instructions.length > teamLimits.instructions) return;
-    teams.set(item.id, { id: item.id, name: item.name.trim(), mission: item.mission.trim(), instructions: item.instructions.trim() });
+    const team: AgentTeam = { id: item.id, name: item.name.trim(), mission: item.mission.trim(), instructions: item.instructions.trim() };
+    for (const field of ["deliverables", "successCriteria"] as const) {
+      const value = item[field];
+      if (value === undefined) continue;
+      if (typeof value !== "string" || value.length > teamLimits[field]) return;
+      if (value.trim()) team[field] = value.trim();
+    }
+    teams.set(item.id, team);
   }
   return teams;
 }

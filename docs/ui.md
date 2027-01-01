@@ -56,9 +56,13 @@ Les équipes forment une bibliothèque commune, dans **⚙ Configuration › Éq
 
 ### Bibliothèque
 
-La rubrique permet de rechercher, filtrer par catégorie, créer, ouvrir, modifier, dupliquer et supprimer une équipe. La fiche d’une équipe contient son nom, sa description, sa mission, sa catégorie, son icône, sa couleur, ses instructions Markdown, ses projets et ses agents. Deux équipes ne peuvent pas porter le même nom.
+La rubrique permet de rechercher, filtrer par catégorie, créer, ouvrir, modifier, dupliquer et supprimer une équipe. La fiche d’une équipe contient son nom, son nom français, sa description, sa mission, sa catégorie, son icône, sa couleur, ses livrables attendus, ses critères de réussite, ses instructions collectives en Markdown, ses projets et ses agents. Deux équipes ne peuvent pas porter le même nom.
 
-Orcheflow fournit huit équipes : Software Engineering, AI Engineering, Product Management, Product Design, Quality Engineering, Learning & Education, Security & Architecture et Technical Documentation. Leurs agents utilisent les rôles de votre bibliothèque et vos modèles par défaut, dont l’accès n’est pas vérifié. Elles se modifient, se dupliquent et se suppriment ; une équipe supprimée ne revient pas.
+Orcheflow fournit 16 équipes : Software Delivery, AI Engineering, Product Strategy, Digital Product Design, Quality Engineering, Architecture & Security, Learning Experience, Creative Studio, Technical Documentation, AI Agent Development, Rapid Prototyping, Software Modernization, Full Product Delivery, Technical Advisory, Business Process Automation et Tech Team. Leurs agents utilisent les rôles de votre bibliothèque, vos modèles par défaut, dont l’accès n’est pas vérifié, et des instructions propres à leur mission. Ces équipes se modifient, se dupliquent et se suppriment ; une équipe supprimée ne revient pas.
+
+Huit d’entre elles remplacent les équipes de la première bibliothèque. Au chargement, une ancienne équipe intacte est mise à jour sur place : ses projets et ses conversations restent associés. Une ancienne équipe que vous avez modifiée n’est pas touchée, et la nouvelle s’ajoute à côté. Si vous aviez supprimé l’ancienne, la nouvelle n’est pas ajoutée.
+
+Les livrables et les critères de réussite sont transmis aux agents comme des repères : une équipe ne produit que ce que la demande exige.
 
 ### Agents
 
@@ -72,7 +76,7 @@ Avant une suppression, Orcheflow indique les projets, les équipes par défaut e
 
 ### Équipes d’un projet
 
-La rubrique **Équipes** d’un projet permet d’associer une équipe existante, d’en créer une, de choisir l’équipe par défaut et de retirer une équipe sans la supprimer de la bibliothèque. Un nouveau projet reçoit l’équipe choisie dans **Général**, Software Engineering au départ.
+La rubrique **Équipes** d’un projet permet d’associer une équipe existante, d’en créer une, de choisir l’équipe par défaut et de retirer une équipe sans la supprimer de la bibliothèque. Un nouveau projet reçoit l’équipe choisie dans **Général**, Software Delivery Team au départ.
 
 ### Demande à l’équipe
 

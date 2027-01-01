@@ -101,9 +101,9 @@ Une session d'équipe est enregistrée dans `%USERPROFILE%\.orcheflow` (ou `ORCH
 
 ### Équipes
 
-Une équipe et un agent sont des configurations, pas des autorisations. Ni leurs instructions, ni un rôle, ni une mission ne donnent un droit, et associer une équipe à un projet n'accorde aucune permission : celles-ci restent attachées au projet et à son dossier. Le serveur revalide chaque équipe et chaque agent : identifiant, nom, mission, fournisseur, modèle, rôle et tailles.
+Une équipe et un agent sont des configurations, pas des autorisations. Ni leurs instructions, ni un rôle, ni une mission ne donnent un droit, et associer une équipe à un projet n'accorde aucune permission : celles-ci restent attachées au projet et à son dossier. Le serveur revalide chaque équipe et chaque agent : identifiant, nom, mission, livrables, critères, fournisseur, modèle, rôle et tailles.
 
-Une équipe partagée ne contient ni la mémoire, ni les fichiers, ni les conversations d'un projet. En revanche, son nom, sa mission et ses instructions sont transmis dans tous les projets qui l'utilisent : n'y écrivez rien de confidentiel. Une équipe reprise d'un ancien projet porte le nom de ce projet, et ses agents gardent leurs instructions ; relisez-la avant de l'associer ailleurs. Les connecteurs, leurs options et leurs protections ne changent pas, et les sous-agents natifs des CLI restent désactivés.
+Une équipe partagée ne contient ni la mémoire, ni les fichiers, ni les conversations d'un projet. En revanche, son nom, sa mission, ses livrables, ses critères et ses instructions sont transmis dans tous les projets qui l'utilisent : n'y écrivez rien de confidentiel. Une équipe reprise d'un ancien projet porte le nom de ce projet, et ses agents gardent leurs instructions ; relisez-la avant de l'associer ailleurs. Les connecteurs, leurs options et leurs protections ne changent pas, et les sous-agents natifs des CLI restent désactivés.
 
 `permissions` contient trois booléens, `write`, `install` et `commands`, tous `false` par défaut. Le serveur refuse tout autre format. Une demande qui contient `allowCodexWrite` ou `allowProductWrite`, accords des anciens modes, ou un autre mode que `team`, est refusée avant tout appel.
 

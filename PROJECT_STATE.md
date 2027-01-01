@@ -258,3 +258,17 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - Les conversations gardent une copie des équipes et agents utilisés à chaque demande.
 - Vérifications : 228 tests simulés et typecheck réussis ; migration, second démarrage, création, association, demande à deux équipes, renommage pendant une exécution, suppression et échec d’enregistrement essayés dans un navigateur avec des agents simulés. Aucun appel LLM réel.
 - Limites : le choix des agents entre plusieurs équipes dépend du modèle et n’a pas été essayé avec de vrais agents. Les équipes restent dans le navigateur : la commande `team` lance toujours un seul agent, mais reprend une session web avec ses équipes. Deux onglets ouverts en même temps peuvent écraser leurs modifications de configuration, comme avant.
+
+## 15 équipes professionnelles — 1er janvier 2027
+
+- `src/default-teams.ts` contient 15 équipes et 62 agents, chacun avec ses instructions. Les principes communs sont recopiés dans chaque équipe, pour rester visibles et modifiables.
+- Une équipe gagne un nom français, des livrables et des critères de réussite. Livrables et critères sont validés par le serveur, transmis aux agents comme des repères et gardés dans l’historique.
+- Huit équipes remplacent celles de la première bibliothèque (`replaces`) : mise à jour sur place si l’ancienne est intacte, ajout à côté si elle a été modifiée, rien si elle a été supprimée.
+- Les icônes demandées sont représentées par des emojis, comme dans le reste de l’interface.
+- Vérifications : 229 tests simulés et typecheck réussis ; mise à jour, rechargement, cartes, recherche, filtre et demande essayés dans un navigateur avec des agents simulés. Aucun appel LLM réel.
+- Limite : les instructions collectives ajoutent environ 1 600 caractères à chaque appel d’agent.
+
+## Tech Team — 1er janvier 2027
+
+- 16e équipe prédéfinie : six agents polyvalents pour créer des logiciels de qualité, avec ou sans IA. D’abord nommée Semantic Chunking Team ; une équipe chargée sous ce nom et non modifiée est mise à jour sur place.
+- Vérifications : 229 tests simulés et typecheck réussis. Aucun appel LLM réel.

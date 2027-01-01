@@ -1323,7 +1323,7 @@ function createPicker(host, label, getOptions, onChange) {
 
 function teamOptions(teams) {
   return [...teams].sort((a, b) => a.name.localeCompare(b.name, "fr"))
-    .map((team) => ({ value: team.id, label: team.name, hint: `${team.category} · ${agentCount(team)}`, detail: team.mission, search: `${team.category} ${team.description} ${team.mission} ${team.agents.map((agent) => `${agent.name} ${roleName(agent)}`).join(" ")}` }));
+    .map((team) => ({ value: team.id, label: team.name, hint: `${team.category} · ${agentCount(team)}`, detail: team.description || team.mission, search: `${team.localName ?? ""} ${team.category} ${team.description} ${team.mission} ${team.agents.map((agent) => `${agent.name} ${roleName(agent)}`).join(" ")}` }));
 }
 const roleOption = (role) => ({ value: role.id, label: role.name, hint: role.category, detail: role.description, search: `${role.category} ${role.description}` });
 const roleOptions = () => [...config?.roles ?? []].sort((a, b) => a.name.localeCompare(b.name, "fr")).map(roleOption);
@@ -1429,11 +1429,15 @@ function showTeams() {
 
 function teamRow(team) {
   const { projects } = teamUsage(library, spaces, conversations, team.id);
-  const row = configRow(team.name, team.category, team.mission,
+  const row = configRow(team.name, team.category, team.description || team.mission,
     named(textButton("Ouvrir", () => teamSheet(team.id)), `Ouvrir l’équipe ${team.name}`),
     named(textButton("Dupliquer", () => duplicateTeam(team)), `Dupliquer l’équipe ${team.name}`),
     named(textButton("Supprimer", () => deleteTeam(team), "danger"), `Supprimer l’équipe ${team.name}`));
   row.firstElementChild.firstElementChild.prepend(spaceIcon(team));
+  if (team.localName) row.firstElementChild.firstElementChild.after(node("p", team.localName));
+  const roles = [...new Set(team.agents.map(roleName))];
+  const providers = [...new Set(team.agents.map(({ provider }) => provider))];
+  if (roles.length) row.firstElementChild.append(node("p", `Rôles : ${roles.join(", ")}`, "muted"), node("p", `Fournisseurs : ${providers.join(", ")}`, "muted"));
   row.firstElementChild.append(node("p", `${agentCount(team)} · ${projects.length ? `Projets : ${projects.map(({ name }) => name).join(", ")}` : "Aucun projet"}`, "muted"));
   return row;
 }
@@ -1452,13 +1456,19 @@ function sharedNotice(team) {
   return projects.length ? [node("p", `Équipe utilisée par ${projects.length} projet(s) : ${spaceNames(projects)}. Une modification vaut pour leurs prochaines exécutions ; l’exécution en cours et l’historique ne changent pas. Pour une variante, dupliquez l’équipe et associez la copie.`, "shared-notice")] : [];
 }
 
+function collectiveInstructions(team) {
+  const block = node("details");
+  block.append(node("summary", "Instructions collectives"), markdownView(team.instructions));
+  return block;
+}
+
 /** Fiche d'une équipe : sa mission, ses projets et ses agents. */
 function teamSheet(id) {
   const team = teamById(id);
   if (!team) { showConfigTab("teams"); return; }
   configMessage();
   const heading = node("div", undefined, "team-title");
-  const words = node("div"); words.append(node("h3", team.name), node("p", [team.category, team.description].filter(Boolean).join(" · "), "muted"));
+  const words = node("div"); words.append(node("h3", team.name), ...(team.localName ? [node("p", team.localName)] : []), node("p", [team.category, team.description].filter(Boolean).join(" · "), "muted"));
   heading.append(spaceIcon(team), words);
   const actions = node("div", undefined, "config-actions");
   actions.append(textButton("← Toutes les équipes", () => showConfigTab("teams")), textButton("Modifier", () => editTeam(team)), textButton("Dupliquer", () => duplicateTeam(team)), textButton("Supprimer", () => deleteTeam(team), "danger"));
@@ -1483,12 +1493,14 @@ function teamSheet(id) {
   agentHeading.append(node("h3", `Agents · ${team.agents.length}`), textButton("＋ Nouvel agent", () => editAgent(team)));
   configContent.replaceChildren(actions, heading, ...sharedNotice(team),
     node("h3", "Mission collective"), node("p", team.mission),
-    ...(team.instructions ? [node("h3", "Instructions complémentaires"), markdownView(team.instructions)] : []),
+    ...(team.deliverables ? [node("h3", "Livrables attendus"), markdownView(team.deliverables)] : []),
+    ...(team.successCriteria ? [node("h3", "Critères de réussite"), markdownView(team.successCriteria)] : []),
+    ...(team.instructions ? [collectiveInstructions(team)] : []),
     agentHeading, team.agents.length ? agents : node("p", "Aucun agent. Ajoutez-en un pour confier du travail à cette équipe.", "muted"),
     node("p", `L’accès aux modèles avec votre abonnement n’est pas vérifié. Si un seul fournisseur est installé, il prend le travail de tous les agents. Créée le ${new Date(team.createdAt).toLocaleString()} · Modifiée le ${new Date(team.updatedAt).toLocaleString()} · Identifiant : ${team.id}`, "muted"));
 }
 
-const teamIcons = ["🤝", "💻", "💡", "🚀", "📊", "🎨", "🧪", "🎓", "🔧", "📚", "🛒", "🏠", "📁"];
+const teamIcons = ["🤝", "💻", "🧠", "🎯", "✏️", "✅", "🛡️", "🎓", "🎨", "📖", "🤖", "🚀", "🔄", "🗂️", "🧭", "🔀", "💡", "📊", "🧪", "🔧", "📚", "🛒", "🏠", "📁"];
 function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) => space.teamIds?.includes(team.id)).map(({ id }) => id) : []) {
   if (!supportsTeams) return;
   configMessage();
@@ -1501,7 +1513,7 @@ function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) 
   const labelled = (text, control) => { const label = node("label", text); label.append(control); return label; };
   const name = configField("Nom", "name", values.name, { max: teamLimits.name }); name.className = "grow";
   const first = node("div", undefined, "dialog-row"); first.append(labelled("Icône", icon), labelled("Couleur", color), name);
-  const instructions = configField("Instructions complémentaires (Markdown, facultatives)", "instructions", values.instructions, { rows: 6, max: teamLimits.instructions });
+  const instructions = configField("Instructions collectives (Markdown, facultatives)", "instructions", values.instructions, { rows: 6, max: teamLimits.instructions });
   const preview = node("details"); const view = node("div"); preview.append(node("summary", "Aperçu"), view);
   const showPreview = () => { if (preview.open) view.replaceChildren(markdownView(instructions.lastElementChild.value)); };
   preview.ontoggle = showPreview; instructions.lastElementChild.oninput = showPreview;
@@ -1514,10 +1526,13 @@ function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) 
   }));
   if (!choices.length) projects.append(node("p", "Aucun projet pour l’instant.", "muted"));
   form.append(node("h3", team ? "Modifier l’équipe" : "Nouvelle équipe"), ...(team ? sharedNotice(team) : []), first,
+    configField("Nom français (facultatif)", "localName", values.localName ?? "", { max: teamLimits.localName }),
     configField("Catégorie", "category", values.category, { max: teamLimits.category, list: categories.id }), categories,
     configField("Description (facultative)", "description", values.description, { max: teamLimits.description }),
-    configField("Mission collective", "mission", values.mission, { rows: 3, max: teamLimits.mission }), instructions, preview,
-    node("small", "Transmises à tous les agents de l’équipe, dans chacun de ses projets : n’y mettez rien de propre ou de confidentiel à un projet. Elles ne donnent aucun droit."),
+    configField("Mission collective", "mission", values.mission, { rows: 3, max: teamLimits.mission }),
+    configField("Livrables attendus (Markdown, facultatifs)", "deliverables", values.deliverables ?? "", { rows: 4, max: teamLimits.deliverables }),
+    configField("Critères de réussite (facultatifs)", "successCriteria", values.successCriteria ?? "", { rows: 3, max: teamLimits.successCriteria }), instructions, preview,
+    node("small", "La mission, les livrables, les critères et les instructions sont transmis à tous les agents de l’équipe, dans chacun de ses projets : n’y mettez rien de propre ou de confidentiel à un projet. Ils ne donnent aucun droit."),
     projects, node("small", "L’association n’accorde aucune permission sur les fichiers du projet."),
     ...(team ? [] : [node("small", draft?.agents?.length ? `${draft.agents.length} agent(s) seront copiés.` : "Vous ajouterez les agents juste après l’enregistrement.")]),
     formActions(textButton("Annuler", () => team ? teamSheet(team.id) : showConfigTab("teams")), submitButton("Enregistrer")));
@@ -1816,6 +1831,8 @@ function agentsBlock(turn) {
   block.append(node("summary", `Agents : ${Object.entries(turn.agents).map(([provider, agent]) => [agent.name ?? provider, agent.team, agent.role, agent.usedModels[0] ?? agent.requestedModel].filter(Boolean).join(" · ")).join(" — ")}`));
   for (const team of turn.teams ?? []) {
     block.append(node("strong", `Équipe ${team.name}`), node("p", team.mission), node("p", `Participants : ${team.agents.map((agent) => `${agent.name} (${agent.role}, ${agent.provider})`).join(", ")}.`));
+    if (team.deliverables) block.append(node("p", "Livrables attendus :"), node("pre", team.deliverables));
+    if (team.successCriteria) block.append(node("p", `Critères de réussite : ${team.successCriteria}`));
     if (team.instructions) block.append(node("p", "Instructions de l’équipe :"), node("pre", team.instructions));
   }
   for (const [key, agent] of Object.entries(turn.agents)) {
