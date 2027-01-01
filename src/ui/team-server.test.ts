@@ -63,6 +63,39 @@ test("UI équipe : chaque agent garde son modèle et ses consignes, le détail e
   assert.equal(lines.at(-1).result.status, "succeeded");
 });
 
+test("UI équipes : deux équipes collaborent, chacune avec sa mission ; seuls les agents utiles sont appelés", async (t) => {
+  const teams = [{ id: "t1", name: "Software Engineering", mission: "Livrer un logiciel", instructions: "Consigne logicielle" }, { id: "t2", name: "Product Design", mission: "Concevoir l’expérience", instructions: "Consigne design" }];
+  const members = [{ ...agents[0], teamId: "t1" }, { ...agents[1], teamId: "t1" }, { ...agents[2], teamId: "t2" }, { ...agents[2], id: "a4", name: "Dina", model: "haiku", teamId: "t2" }];
+  const { calls, origin, post } = await start(t, (call) => isAnalysis(call) ? plan([["M1", "a2"], ["M2", "a3"]]) : done(call));
+  assert.equal((await (await fetch(`${origin}/api/projects`)).json() as { defaultTeams: unknown[] }).defaultTeams.length, 8);
+  const lines = records(await (await post("/api/run", { ...body, agents: members, teams })).text());
+  const context = ({ prompt }: Call) => JSON.parse(prompt.split("\n\nContexte JSON\n\n").at(-1)!);
+  const analysis = context(calls.find(isAnalysis)!);
+  assert.deepEqual(analysis.teams.map(({ name }: { name: string }) => name), ["Software Engineering", "Product Design"]);
+  assert.deepEqual(analysis.team.map(({ name, team }: { name: string; team: string }) => [name, team]), [["Arthur", "Software Engineering"], ["Alice", "Software Engineering"], ["Bob", "Product Design"], ["Dina", "Product Design"]]);
+  // Chaque agent reçoit les instructions de sa seule équipe, et Dina, inutile ici, n'est pas appelée.
+  const mission = (model: string) => calls.find((call) => call.model === model && !isAnalysis(call))!;
+  assert.deepEqual(context(mission("opus")).agentTeam, { name: "Software Engineering", mission: "Livrer un logiciel", instructions: "Consigne logicielle" });
+  assert.equal(context(mission("sonnet")).agentTeam.instructions, "Consigne design");
+  assert.ok(calls.every(({ model, access }) => model !== "haiku" && access === "read-only"));
+  assert.ok(lines.some(({ type, text }) => type === "progress" && text.includes("Alice — Software Engineering — Développeur : ")));
+  assert.equal(lines.find(({ type, agent }) => type === "agent.call" && agent.id === "a3").agent.team, "Product Design");
+  // La session enregistrée garde les équipes et leurs agents.
+  const { id } = lines.find(({ type }) => type === "session");
+  const session = await (await fetch(`${origin}/api/session?id=${id}`)).json() as { teams: { name: string; agents: { name: string }[] }[] };
+  assert.deepEqual(session.teams.map((team) => [team.name, team.agents.map(({ name }) => name)]), [["Software Engineering", ["Arthur", "Alice"]], ["Product Design", ["Bob", "Dina"]]]);
+});
+
+test("UI équipes : une équipe invalide ou absente est refusée, plus de 20 agents sont acceptés", async (t) => {
+  const { calls, post } = await start(t, (call) => isAnalysis(call) ? plan([["M1", "b7"]]) : done(call));
+  const team = { id: "t1", name: "Équipe", mission: "", instructions: "" };
+  for (const change of [{ agents: [{ ...agents[0], teamId: "absente" }] }, { agents: [{ ...agents[0], teamId: "absente" }], teams: [team] }, { teams: [team, team] }, { teams: [{ ...team, name: "" }] }, { teams: {} }])
+    assert.equal((await post("/api/run", { ...body, ...change })).status, 400, JSON.stringify(change));
+  assert.equal(calls.length, 0);
+  const many = Array.from({ length: 30 }, (_, index) => ({ ...agents[1], id: `b${index}`, name: `Agent ${index}`, teamId: "t1" }));
+  assert.equal((await post("/api/run", { ...body, agents: many, teams: [team] })).status, 200);
+});
+
 test("UI équipe : une demande adressée à un agent ne sollicite que cet agent", async (t) => {
   const { calls, post } = await start(t, (call) => isAnalysis(call) ? plan([["M1", "a3"]]) : done(call));
   await (await post("/api/run", { ...body, targetAgentId: "a3" })).text();

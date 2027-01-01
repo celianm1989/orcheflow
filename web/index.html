@@ -47,7 +47,7 @@
         <section class="welcome" id="welcome">
           <div class="welcome-mark" aria-hidden="true">⌘</div>
           <h1>Sur quoi travaille-t-on&nbsp;?</h1>
-          <p>Choisissez un dossier ou un projet, composez votre équipe et envoyez une tâche à Orcheflow.</p>
+          <p>Choisissez un dossier ou un projet, choisissez vos équipes et envoyez une tâche à Orcheflow.</p>
           <div class="suggestions" aria-label="Exemples de demande">
             <button type="button" data-prompt="Propose un plan d’implémentation pour cette fonctionnalité : "><strong>Planifier une fonctionnalité</strong><span>Définir les étapes et les critères d’acceptation</span></button>
             <button type="button" data-prompt="Propose une stratégie de tests pour ce changement : "><strong>Préparer une stratégie de tests</strong><span>Prioriser les risques et les cas à couvrir</span></button>
@@ -71,16 +71,17 @@
         <p class="composer-note">Orcheflow transmet aux agents la liste des fichiers du projet, ses documents de présentation et les fichiers que vous nommez. Les modifications autorisées sont limitées au dossier de travail sélectionné.</p>
       </div>
     </main>
-    <aside class="settings" aria-label="Configuration de l’équipe">
-      <h2>Équipe d’agents</h2>
+    <aside class="settings" aria-label="Configuration des équipes">
+      <h2>Équipes de la conversation</h2>
       <p id="space-defaults" class="muted" hidden>Configuration par défaut du projet. Ses conversations en héritent, sauf pour les réglages qu’elles précisent.</p>
       <div id="team-panel" class="roles">
         <p id="team-summary" class="role-brief"></p>
-        <div id="participants" class="participants" role="group" aria-label="Agents participant à la conversation"></div>
-        <button id="manage-agents" type="button" class="link-button">Gérer les agents du projet</button>
+        <div id="participants" class="participants" role="group" aria-label="Équipes et agents participant à la conversation"></div>
+        <div id="team-picker" class="role" hidden></div>
+        <button id="manage-agents" type="button" class="link-button">Gérer les équipes du projet</button>
       </div>
       <p class="mode-label">Mode de collaboration</p>
-      <p id="mode-name" class="mode-name">Équipe du projet · orchestration autonome</p>
+      <p id="mode-name" class="mode-name">Équipes du projet · orchestration autonome</p>
       <div id="max-calls-setting">
         <label class="mode-label" for="max-calls">Plafond d’appels (sécurité)</label>
         <select id="max-calls">
@@ -156,7 +157,7 @@
       <div id="agent-role" class="role"></div>
       <details id="agent-role-details"><summary>Consulter les instructions du rôle</summary><div id="agent-role-view"></div></details>
       <button id="agent-manage-roles" type="button" class="link-button">Gérer les rôles</button>
-      <label>Instructions complémentaires (Markdown) <textarea name="instructions" rows="6" maxlength="4000" placeholder="Responsabilités propres à cet agent dans ce projet…"></textarea></label>
+      <label>Instructions complémentaires (Markdown) <textarea name="instructions" rows="6" maxlength="4000" placeholder="Responsabilités propres à cet agent…"></textarea></label>
       <details id="agent-preview"><summary>Aperçu</summary><div id="agent-preview-view"></div></details>
       <small>Ces instructions complètent le rôle. Elles ne donnent aucun droit d’écriture ou d’exécution.</small>
       <label class="check"><input name="active" type="checkbox"> Agent actif</label>
@@ -170,6 +171,7 @@
       <button type="button" data-config-tab="general">Général</button>
       <button type="button" data-config-tab="roles">Rôles</button>
       <button type="button" data-config-tab="models">Modèles</button>
+      <button type="button" data-config-tab="teams">Équipes</button>
     </nav>
     <p id="config-message" class="notice" role="alert" hidden></p>
     <div id="config-content"></div>

@@ -9,7 +9,7 @@ import type { ProjectCheck } from "./project-checks.js";
 import { acquireProjectLock, lockOwner, projectKey, type Interface, type LockOwner } from "./project-lock.js";
 import type { ProjectSpace } from "./project-space.js";
 import type { AgentRef, MissionStatus, Reproduction, TeamResult } from "./team.js";
-import type { MissionKind, RequestKind, TeamAgent, TeamItem, TeamPermissions } from "./team-plan.js";
+import type { AgentTeam, MissionKind, RequestKind, TeamAgent, TeamItem, TeamPermissions } from "./team-plan.js";
 
 export type Decision = "pending" | ApplyOutcome | "refused";
 export type SessionFile = ProposedFile & { decision: Decision };
@@ -286,6 +286,17 @@ export function createSessionStore(home: string = defaultHome()) {
 export const proposalView = ({ id, refused, files }: Session) =>
   ({ id, refused, files: files.map(({ before: _, result: __, ...file }) => file) });
 
+/** Équipes de la session et agents qui y participaient, tels que configurés à ce moment. */
+function sessionTeams({ agents }: Session) {
+  const teams = new Map<string, AgentTeam & { agents: object[] }>();
+  for (const { team, id, name, provider, model, role } of agents) {
+    if (!team) continue;
+    if (!teams.has(team.id)) teams.set(team.id, { ...team, agents: [] });
+    teams.get(team.id)!.agents.push({ id, name, provider, model, role: role.name });
+  }
+  return [...teams.values()];
+}
+
 /** Session complète pour l'interface web. Un travail interrompu ou en cours montre ce qui est déjà enregistré. */
 export function sessionView(session: Session) {
   const { id, revision, origin, state, createdAt, updatedAt, message, project, folder, providers, permissions, requestKind, items, missions, changedFiles, decisions, checks, reproduction, error, calls, maxCalls, maxCycles, isolated } = session;
@@ -295,7 +306,7 @@ export function sessionView(session: Session) {
     status: "partial" as const, delivery: "incomplete" as const, limitations: [], correctionCycles: 0,
     final: state === "running" ? "Le travail est en cours. Voici les derniers changements enregistrés." : "Le travail s’est arrêté avant la fin. Voici ce qui a été enregistré. Aucune vérification n’a été relancée.",
   } : undefined);
-  return { id, revision, origin, state, createdAt, updatedAt, message, project, folder, providers, permissions, requestKind, items, missions, changedFiles, error, maxCalls, maxCycles,
+  return { id, revision, origin, state, createdAt, updatedAt, message, project, folder, providers, permissions, requestKind, items, missions, changedFiles, error, maxCalls, maxCycles, teams: sessionTeams(session),
     result: result && { ...result, requestKind, items, checks, changedFiles, decisions, calls, ...(reproduction ? { reproduction } : {}), ...(proposal ? { proposal } : {}) } };
 }
 export const sessionSummary = ({ id, revision, origin, state, createdAt, updatedAt, message, project, folder, providers, files, refused }: Session) =>

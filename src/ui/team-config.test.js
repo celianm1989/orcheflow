@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  agentCopyName, canResume, permissionsFor, resumePayload, agentLimits, agentProblem, chooseParticipant, compatibleModel, createAgent, createConfig, defaultTeam, loadConversations, loadSpaces, migrateTeams,
-  participantsOf, removeAgent, replaceUsage, saveConversations, saveSpaces, teamPayload, usageOf,
+  agentCopyName, agentLimits, agentProblem, applySession, associateTeam, canResume, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createConfig, createLibrary, createTeam, defaultTeamOf, dissociateTeam,
+  loadConversations, loadLibrary, loadSpaces, migrateTeams, participantsOf, permissionsFor, refreshDefaultTeams, replaceUsage, resumePayload, saveConversations, saveLibrary, saveSpaces, selectedTeams, spacePayload,
+  teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, usageOf,
 } from "../../web/conversation-store.js";
 import { defaultRoles } from "../default-roles.ts";
+import { defaultTeams } from "../default-teams.ts";
 import { parseTeam } from "../team-plan.ts";
 
 const now = "2026-12-31T10:00:00Z";
@@ -12,36 +14,38 @@ function setup() {
   const config = createConfig(structuredClone(defaultRoles), now);
   config.models = { Codex: [{ id: "gpt-a", name: "GPT A" }], Claude: [{ id: "opus", name: "Opus" }, { id: "sonnet", name: "Sonnet" }] };
   let count = 0;
-  return { config, newId: () => `id-${++count}`, space: { id: "s1", name: "Projet", agents: [] } };
+  const team = createTeam({ name: "Équipe", mission: "Livrer", category: "Test" }, now, "e1");
+  return { config, newId: () => `id-${++count}`, team, library: { ...createLibrary(), teams: [team] }, space: { id: "s1", name: "Projet", teamIds: ["e1"], defaultTeamId: "e1" } };
 }
 const role = (name) => defaultRoles.find((item) => item.name === name).id;
-const add = ({ space, newId }, name, provider, model, roleName, extra) => {
-  const agent = createAgent(space, { name, provider, model, roleId: role(roleName), ...extra }, now, newId());
-  space.agents.push(agent);
+const add = ({ team, newId }, name, provider, model, roleName, extra) => {
+  const agent = createAgent(team, { name, provider, model, roleId: role(roleName), ...extra }, now, newId());
+  team.agents.push(agent);
   return agent;
 };
 function memoryStorage() {
   const values = new Map();
   return { getItem(key) { return values.get(key) ?? null; }, setItem(key, value) { values.set(key, value); } };
 }
+const send = (state, members) => { const { agents, teams } = JSON.parse(JSON.stringify(teamPayload(state.config, members))); return parseTeam(agents, teams); };
 
 test("agents : plusieurs agents partagent un fournisseur ou un rôle avec des modèles différents", () => {
   const state = setup();
   add(state, "Alice", "Claude", "opus", "Développeur Full Stack");
   add(state, "Bob", "Claude", "sonnet", "Développeur Full Stack");
   add(state, "Chloé", "Claude", "", "QA Engineer");
-  for (const agent of state.space.agents) assert.equal(agentProblem(state.config, state.space, agent, agent.id), undefined);
-  assert.equal(new Set(state.space.agents.map(({ color }) => color)).size, 3);
-  const team = parseTeam(teamPayload(state.config, state.space.agents));
-  assert.deepEqual(team.map(({ name, model, role: { name: roleName } }) => [name, model, roleName]), [
-    ["Alice", "opus", "Développeur Full Stack"], ["Bob", "sonnet", "Développeur Full Stack"], ["Chloé", "", "QA Engineer"]]);
-  assert.ok(team[0].role.instructions.length > 100);
+  for (const agent of state.team.agents) assert.equal(agentProblem(state.config, state.team, agent, agent.id), undefined);
+  assert.equal(new Set(state.team.agents.map(({ color }) => color)).size, 3);
+  const agents = send(state, participantsOf(state.library, state.space));
+  assert.deepEqual(agents.map(({ name, model, team, role: { name: roleName } }) => [name, model, team.name, roleName]), [
+    ["Alice", "opus", "Équipe", "Développeur Full Stack"], ["Bob", "sonnet", "Équipe", "Développeur Full Stack"], ["Chloé", "", "Équipe", "QA Engineer"]]);
+  assert.ok(agents[0].role.instructions.length > 100);
 });
 
-test("agents : refuse un nom absent ou en double, un modèle d'un autre fournisseur et un rôle inconnu", () => {
+test("agents : refuse un nom absent ou en double, un modèle d'un autre fournisseur et un rôle inconnu, sans limiter leur nombre", () => {
   const state = setup();
   const alice = add(state, "Alice", "Claude", "opus", "QA Engineer");
-  const problem = (values, id) => agentProblem(state.config, state.space, { ...alice, name: "Nouveau", ...values }, id);
+  const problem = (values, id) => agentProblem(state.config, state.team, { ...alice, name: "Nouveau", ...values }, id);
   assert.equal(problem({}), undefined);
   assert.match(problem({ name: "  " }), /nom/);
   assert.match(problem({ name: "ALICE" }), /existe déjà/);
@@ -49,95 +53,217 @@ test("agents : refuse un nom absent ou en double, un modèle d'un autre fourniss
   assert.match(problem({ roleId: "absent" }), /rôle/);
   assert.match(problem({ instructions: "x".repeat(agentLimits.instructions + 1) }), /dépasse/);
   assert.deepEqual([compatibleModel(state.config, "Codex", "opus"), compatibleModel(state.config, "Codex", ""), compatibleModel(state.config, "Codex", "gpt-a")], [false, true, true]);
-  while (state.space.agents.length < agentLimits.count) add(state, `Agent ${state.space.agents.length}`, "Claude", "", "QA Engineer");
-  assert.match(problem({}), /au plus/);
-  assert.equal(problem({ name: "Alice" }, alice.id), undefined);
+  while (state.team.agents.length < 35) add(state, `Agent ${state.team.agents.length}`, "Claude", "", "QA Engineer");
+  assert.equal(problem({}), undefined);
+  assert.equal(send(state, participantsOf(state.library, state.space)).length, 35);
 });
 
 test("agents : une copie reçoit un nom libre", () => {
   const state = setup();
   add(state, "Alice", "Claude", "", "QA Engineer");
-  assert.equal(agentCopyName(state.space, "Alice"), "Alice (copie)");
+  assert.equal(agentCopyName(state.team, "Alice"), "Alice (copie)");
   add(state, "Alice (copie)", "Claude", "", "QA Engineer");
-  assert.equal(agentCopyName(state.space, "Alice"), "Alice (copie 2)");
-  assert.ok(agentCopyName(state.space, "x".repeat(60)).length <= agentLimits.name);
+  assert.equal(agentCopyName(state.team, "Alice"), "Alice (copie 2)");
+  assert.ok(agentCopyName(state.team, "x".repeat(60)).length <= agentLimits.name);
 });
 
-test("participants : tous les actifs par défaut, choix par conversation, agent inactif exclu", () => {
+test("équipes : champs obligatoires, doublons et copie indépendante", () => {
+  const state = setup();
+  const alice = add(state, "Alice", "Claude", "opus", "QA Engineer");
+  const values = { name: "Autre", category: "Test", mission: "Agir" };
+  assert.equal(teamProblem(state.library, values), undefined);
+  for (const field of Object.keys(values)) assert.match(teamProblem(state.library, { ...values, [field]: " " }), /Indiquez/);
+  assert.match(teamProblem(state.library, { ...values, name: " equipe " }), /existe déjà/);
+  assert.equal(teamProblem(state.library, { ...values, name: "Équipe" }, "e1"), undefined);
+  assert.match(teamProblem(state.library, { ...values, mission: "x".repeat(teamLimits.mission + 1) }), /dépasse/);
+  const copy = createTeam(copyTeam(state.library, state.team, state.newId), now, "e2");
+  assert.deepEqual([copy.id, copy.name, copy.agents.length], ["e2", "Équipe (copie)", 1]);
+  assert.notEqual(copy.agents[0].id, alice.id);
+  copy.agents[0].model = "sonnet";
+  assert.equal(alice.model, "opus");
+  state.library.teams.push(copy);
+  // L'original et sa copie peuvent travailler ensemble.
+  state.space.teamIds.push("e2");
+  assert.equal(send(state, participantsOf(state.library, state.space, { teamIds: ["e1", "e2"] })).length, 2);
+});
+
+test("équipes prédéfinies : complètes, avec les rôles de la bibliothèque, jamais recréées ni écrasées", () => {
+  const { config, newId } = setup();
+  config.models.Codex.push({ id: "gpt-6.2-sol", label: "Sol" });
+  const library = createLibrary();
+  assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), true);
+  const names = (id) => library.teams.find((team) => team.id === id).agents.map(({ name }) => name);
+  assert.deepEqual(library.teams.map(({ name }) => name), ["Software Engineering", "AI Engineering", "Product Management", "Product Design", "Quality Engineering", "Learning & Education", "Security & Architecture", "Technical Documentation"]);
+  assert.deepEqual(names("software-engineering"), ["Product Owner", "Tech Lead", "Développeur Full Stack", "QA Engineer"]);
+  assert.deepEqual(names("learning-education"), ["Ingénieur pédagogique", "Enseignant", "UI Designer"]);
+  for (const team of library.teams) {
+    assert.equal(teamProblem(library, team, team.id), undefined, team.name);
+    for (const agent of team.agents) assert.equal(agentProblem(config, team, agent, agent.id), undefined, `${team.name} ${agent.name}`);
+  }
+  const ids = library.teams.flatMap(({ agents }) => agents.map(({ id }) => id));
+  assert.equal(new Set(ids).size, ids.length);
+  library.teams = library.teams.filter(({ id }) => id !== "product-design");
+  library.teams[0].name = "Mon équipe";
+  const storage = memoryStorage();
+  saveLibrary(storage, library);
+  const reloaded = loadLibrary(storage);
+  assert.equal(refreshDefaultTeams(reloaded, defaultTeams, config, now, newId), false);
+  assert.deepEqual(reloaded, library);
+  // Une équipe personnelle de même nom reste seule.
+  const mine = { ...createLibrary(), teams: [createTeam({ name: "ai engineering" }, now, "x")] };
+  refreshDefaultTeams(mine, defaultTeams, config, now, newId);
+  assert.equal(mine.teams.filter(({ name }) => /^ai engineering$/i.test(name)).length, 1);
+});
+
+test("associations : une équipe dans plusieurs projets, plusieurs équipes dans un projet, sans copie", () => {
+  const state = setup();
+  add(state, "Alice", "Claude", "", "QA Engineer");
+  const other = createTeam({ name: "Design" }, now, "e2");
+  state.library.teams.push(other);
+  const second = { id: "s2", name: "Second" };
+  associateTeam(second, "e1"); associateTeam(second, "e2"); associateTeam(second, "e1");
+  assert.deepEqual([second.teamIds, second.defaultTeamId], [["e1", "e2"], "e1"]);
+  assert.equal(teamsOf(state.library, second)[0], teamsOf(state.library, state.space)[0]);
+  assert.equal("permissions" in second, false);
+  const threads = [{ spaceId: "s1" }, { spaceId: "s2", teamIds: ["e2"] }, { spaceId: "s2" }, {}];
+  const usage = teamUsage(state.library, [state.space, second], threads, "e1");
+  assert.deepEqual([usage.projects.length, usage.defaults.length, usage.conversations.length, usage.newProjects], [2, 2, 2, false]);
+  dissociateTeam(second, "e1");
+  assert.deepEqual([second.teamIds, second.defaultTeamId, state.library.teams.length, state.space.teamIds], [["e2"], "e2", 2, ["e1"]]);
+  // Supprimée de la bibliothèque, une équipe disparaît des projets sans les modifier.
+  state.library.teams = [other];
+  assert.deepEqual([teamsOf(state.library, state.space), defaultTeamOf(state.library, state.space), participantsOf(state.library, state.space, threads[0])], [[], undefined, []]);
+});
+
+test("participants : équipe par défaut, plusieurs équipes, choix par conversation, agent inactif exclu", () => {
   const state = setup();
   const [alice, bob, chloe] = ["Alice", "Bob", "Chloé"].map((name) => add(state, name, "Claude", "", "QA Engineer"));
-  const names = (thread) => participantsOf(state.space, thread).map(({ name }) => name);
+  const design = createTeam({ name: "Design" }, now, "e2");
+  state.library.teams.push(design); state.space.teamIds.push("e2");
+  add({ ...state, team: design }, "Dina", "Codex", "", "UI Designer");
+  const names = (thread) => participantsOf(state.library, state.space, thread).map(({ name }) => name);
+  const choose = (thread, id, yes) => chooseParticipant(state.library, state.space, thread, id, yes);
   const thread = { id: "t1", spaceId: "s1", turns: [], targetAgentId: bob.id };
   bob.active = false;
   assert.deepEqual(names(thread), ["Alice", "Chloé"]);
   bob.active = true;
-  chooseParticipant(state.space, thread, bob.id, false);
+  choose(thread, bob.id, false);
   assert.deepEqual([names(thread), thread.targetAgentId], [["Alice", "Chloé"], undefined]);
-  assert.deepEqual(names({}), ["Alice", "Bob", "Chloé"]);
-  chooseParticipant(state.space, thread, bob.id, true);
+  // Une équipe ajoutée participe entièrement, sans rappeler l'agent écarté.
+  chooseTeam(state.library, state.space, thread, "e2", true);
+  assert.deepEqual([names(thread), selectedTeams(state.library, state.space, thread).map(({ name }) => name)], [["Alice", "Chloé", "Dina"], ["Équipe", "Design"]]);
+  choose(thread, bob.id, true);
   assert.equal(thread.agentIds, undefined);
-  for (const { id } of [alice, bob, chloe]) chooseParticipant(state.space, thread, id, false);
-  assert.deepEqual(names(thread), []);
+  chooseTeam(state.library, state.space, thread, "e1", false);
+  assert.deepEqual([names(thread), thread.teamIds], [["Dina"], ["e2"]]);
+  chooseTeam(state.library, state.space, thread, "e2", false);
+  assert.deepEqual([names(thread), thread.teamIds], [[], []]);
+  assert.deepEqual(names({}), ["Alice", "Bob", "Chloé"]);
+  const none = {};
+  for (const { id } of [alice, bob, chloe]) choose(none, id, false);
+  assert.deepEqual(names(none), []);
+  // Le choix d'une conversation ne change ni l'équipe ni le projet.
+  assert.deepEqual([state.team.agents.length, state.space.teamIds], [3, ["e1", "e2"]]);
 });
 
-test("suppression : les conversations et leurs productions sont conservées", () => {
+test("isolation : une équipe partagée n'emporte rien du projet", () => {
   const state = setup();
-  const alice = add(state, "Alice", "Claude", "", "QA Engineer");
-  const bob = add(state, "Bob", "Claude", "", "QA Engineer");
-  const turns = [{ message: "Demande", team: { items: [], missions: [{ agent: { id: alice.id, name: "Alice" }, text: "Production" }] } }];
-  const threads = [{ id: "t1", spaceId: "s1", turns: structuredClone(turns), agentIds: [alice.id], targetAgentId: alice.id }, { id: "t2", spaceId: "autre", turns: [], agentIds: [alice.id] }];
-  removeAgent(state.space, threads, alice.id);
-  assert.deepEqual(state.space.agents, [bob]);
-  assert.deepEqual(threads[0], { id: "t1", spaceId: "s1", turns, agentIds: [] });
-  assert.deepEqual(threads[1].agentIds, [alice.id]);
+  add(state, "Alice", "Claude", "", "QA Engineer");
+  state.team.instructions = "Règles communes";
+  const project = (id, secret) => ({ id, name: id, teamIds: ["e1"], instructions: `Consigne ${secret}`, memory: `Mémoire ${secret}`, references: [] });
+  const [a, b] = [project("A", "alpha"), project("B", "beta")];
+  const request = JSON.stringify({ ...teamPayload(state.config, participantsOf(state.library, b)), space: spacePayload(b) });
+  assert.ok(request.includes("Règles communes") && request.includes("beta"));
+  assert.ok(!request.includes("alpha"));
+  assert.deepEqual(teamPayload(state.config, participantsOf(state.library, a)), teamPayload(state.config, participantsOf(state.library, b)));
 });
 
-test("migration : reprend les rôles et modèles, garde l'historique et ne recommence pas", () => {
+test("migration : une équipe par projet, mêmes agents et identifiants, sans double au second démarrage", () => {
   const { config, newId } = setup();
   config.defaults = { roleIds: { Codex: role("Product Owner"), Claude: role("Tech Lead") }, models: { Codex: "", Claude: "" } };
-  const spaces = [
-    { id: "s1", name: "Ancien", memory: "Mémoire", settings: { roleIds: { Claude: role("QA Engineer") }, models: { Claude: "opus" } } },
-    { id: "s2", name: "Mode choisi", settings: { mode: "workflow" } },
-    { id: "s3", name: "Déjà vide", agents: [] },
+  const kept = { id: "a1", projectId: "s1", name: "Alice", description: "d", provider: "Claude", model: "opus", roleId: role("QA Engineer"), instructions: "Mes consignes", active: false, color: "#123456", createdAt: now, updatedAt: now };
+  const original = () => [
+    { id: "s1", name: "Site", icon: "🚀", color: "#111111", memory: "Mémoire", instructions: "i", references: [], folder: { root: "C:/a" }, permissions: { root: "C:/a", write: true }, settings: { maxCalls: "6" }, agents: [{ ...kept }] },
+    { id: "s2", name: "site", instructions: "", memory: "", references: [], folder: { root: "C:/b" }, settings: { roleIds: { Claude: role("QA Engineer") }, models: { Claude: "opus" } } },
+    { id: "s3", name: "Déjà vide", instructions: "", memory: "", references: [], folder: { root: "C:/c" }, agents: [] },
   ];
-  assert.equal(migrateTeams(config, spaces, now, newId), true);
-  assert.deepEqual(spaces[0].agents.map(({ name, provider, model, roleId, active, projectId }) => [name, provider, model, roleId, active, projectId]), [
-    ["Codex", "Codex", "", role("Product Owner"), true, "s1"], ["Claude", "Claude", "opus", role("QA Engineer"), true, "s1"]]);
-  assert.deepEqual([spaces[0].memory, spaces[1].agents.length, spaces[2].agents.length], ["Mémoire", 2, 0]);
-  const saved = structuredClone(spaces);
-  assert.equal(migrateTeams(config, spaces, now, newId), false);
-  assert.deepEqual(spaces, saved);
+  const turn = { message: "Demande", team: { missions: [{ agent: { id: "a1", name: "Alice" }, text: "Production" }] } };
+  const conversation = (id, spaceId, turns) => ({ id, title: id, createdAt: now, updatedAt: now, project: { name: "P", root: "C:/a" }, turns, ...(spaceId ? { spaceId, agentIds: ["a1"], targetAgentId: "a1" } : {}) });
+  const threads = [conversation("t1", "s1", [turn]), conversation("t2", "s1", []), conversation("t3", undefined, [turn])];
+  const independent = structuredClone(threads[2]);
+  const spaces = original();
+  const library = createLibrary();
+  refreshDefaultTeams(library, defaultTeams, config, now, newId);
+  assert.equal(migrateTeams(config, library, spaces, threads, now, newId), true);
+  const migrated = library.teams.slice(defaultTeams.length);
+  const { projectId: _, ...agent } = kept;
+  assert.deepEqual(migrated.map(({ id, name }) => [id, name]), [["projet-s1", "Site"], ["projet-s2", "site (2)"]]);
+  assert.deepEqual(migrated[0].agents, [agent]);
+  assert.deepEqual(migrated[1].agents.map(({ name, model, roleId }) => [name, model, roleId]), [["Codex", "", role("Product Owner")], ["Claude", "opus", role("QA Engineer")]]);
+  for (const team of migrated) assert.equal(teamProblem(library, team, team.id), undefined);
+  assert.deepEqual(spaces.map(({ teamIds, defaultTeamId }) => [teamIds, defaultTeamId]), [[["projet-s1"], "projet-s1"], [["projet-s2"], "projet-s2"], [[], undefined]]);
+  // Le reste du projet, son ancienne liste d'agents comprise, est intact.
+  assert.deepEqual(spaces.map(({ teamIds: _ids, defaultTeamId: _id, ...space }) => space), original());
+  assert.deepEqual([threads[0].teamIds, threads[0].turns, threads[0].agentIds, threads[0].targetAgentId, threads[1].teamIds], [["projet-s1"], [turn], ["a1"], "a1", undefined]);
+  assert.deepEqual(threads[2], independent);
+
+  const storage = memoryStorage();
+  saveLibrary(storage, library); saveSpaces(storage, spaces); saveConversations(storage, threads);
+  const again = { library: loadLibrary(storage), spaces: loadSpaces(storage), threads: loadConversations(storage) };
+  const before = structuredClone(again);
+  assert.equal(refreshDefaultTeams(again.library, defaultTeams, config, now, newId), false);
+  assert.equal(migrateTeams(config, again.library, again.spaces, again.threads, now, newId), false);
+  assert.deepEqual(again, before);
+  // Arrêt entre les deux enregistrements : la bibliothèque est écrite, pas encore les projets.
+  const resumed = loadLibrary(storage);
+  const late = original();
+  assert.equal(migrateTeams(config, resumed, late, [], now, newId), true);
+  assert.deepEqual([resumed, late[0].teamIds], [library, ["projet-s1"]]);
 });
 
-test("persistance : équipe, participants et suivi survivent au rechargement", () => {
+test("historique : le tour garde ses équipes et ses agents après modification ou suppression", () => {
+  const state = setup();
+  const alice = add(state, "Alice", "Claude", "opus", "QA Engineer");
+  const members = participantsOf(state.library, state.space);
+  const turn = { teams: teamSnapshot(state.config, members), team: { items: [], missions: [], agents: {}, colors: {} } };
+  const expected = [{ id: "e1", name: "Équipe", mission: "Livrer", instructions: "", agents: [{ id: alice.id, name: "Alice", provider: "Claude", model: "opus", role: "QA Engineer" }] }];
+  Object.assign(state.team, { name: "Renommée", mission: "Autre" }); alice.name = "Alicia"; alice.model = "";
+  state.config.roles.find(({ id }) => id === alice.roleId).name = "Testeur";
+  state.library.teams = [];
+  assert.deepEqual(turn.teams, expected);
+  const session = { id: "x", revision: 1, origin: "web", state: "completed", permissions: {}, items: [], missions: [], changedFiles: [], teams: [{ id: "autre", agents: [] }] };
+  assert.deepEqual(applySession(turn, session).teams, expected);
+  // Une session commencée ailleurs apporte sa propre copie.
+  assert.deepEqual(applySession({}, session).teams, session.teams);
+});
+
+test("persistance : équipes, associations, choix et suivi survivent au rechargement", () => {
   const state = setup();
   Object.assign(state.space, { instructions: "", memory: "", references: [], folder: { root: "C:/projet" } });
-  state.space.agents = defaultTeam(state.config, state.space, now, state.newId);
-  const [first] = state.space.agents;
-  const thread = { id: "t1", title: "Titre", spaceId: "s1", createdAt: now, updatedAt: now, project: { name: "Projet", root: "C:/projet" }, agentIds: [first.id], targetAgentId: first.id,
-    turns: [{ id: "u1", message: "Demande", mode: "team", state: "partial", team: { items: [{ id: "E1", status: "unmet" }], missions: [{ id: "M1", status: "done", text: "Texte" }], agents: { [first.id]: "Codex" }, colors: {} }, result: { status: "partial", final: "Fin" } }] };
+  const first = add(state, "Alice", "Claude", "", "QA Engineer");
+  const thread = { id: "t1", title: "Titre", spaceId: "s1", createdAt: now, updatedAt: now, project: { name: "Projet", root: "C:/projet" }, teamIds: ["e1"], agentIds: [first.id], targetAgentId: first.id,
+    turns: [{ id: "u1", message: "Demande", mode: "team", state: "partial", teams: [{ id: "e1", name: "Équipe", agents: [] }], team: { items: [{ id: "E1", status: "unmet" }], missions: [{ id: "M1", status: "done", text: "Texte" }], agents: { [first.id]: "Alice" }, colors: {} }, result: { status: "partial", final: "Fin" } }] };
   const storage = memoryStorage();
-  saveSpaces(storage, [state.space]);
-  saveConversations(storage, [thread]);
-  assert.deepEqual(loadSpaces(storage)[0].agents, state.space.agents);
+  assert.equal(loadLibrary(storage), undefined);
+  saveLibrary(storage, state.library); saveSpaces(storage, [state.space]); saveConversations(storage, [thread]);
+  assert.deepEqual(loadLibrary(storage), state.library);
+  assert.deepEqual(loadSpaces(storage)[0], state.space);
   const [loaded] = loadConversations(storage);
-  for (const field of ["agentIds", "targetAgentId", "turns"]) assert.deepEqual(loaded[field], thread[field]);
+  for (const field of ["teamIds", "agentIds", "targetAgentId", "turns"]) assert.deepEqual(loaded[field], thread[field]);
+  assert.equal(saveLibrary({ setItem() { throw new Error("quota"); } }, state.library), false);
 });
 
 test("rôle ou modèle remplacé : les agents suivent, l'historique garde sa copie", () => {
   const state = setup();
   add(state, "Alice", "Claude", "opus", "QA Engineer");
   add(state, "Bob", "Claude", "sonnet", "Tech Lead");
-  const thread = { id: "t1", spaceId: "s1", turns: [{ agents: { a: { name: "Alice", role: "QA Engineer", instructions: "Profil d'origine" } } }] };
-  const before = structuredClone(thread);
-  const previousAgents = state.space.agents;
-  assert.deepEqual(usageOf(state.config, [state.space], "roleIds", role("QA Engineer")).agents.map(({ agent }) => agent.name), ["Alice"]);
-  replaceUsage(state.config, [state.space], "roleIds", role("QA Engineer"), role("Code Reviewer"));
-  replaceUsage(state.config, [state.space], "models", "opus", undefined, "Claude");
-  assert.deepEqual(state.space.agents.map(({ roleId, model }) => [roleId, model]), [[role("Code Reviewer"), ""], [role("Tech Lead"), "sonnet"]]);
+  const previous = state.library.teams;
+  assert.deepEqual(usageOf(state.config, state.library, "roleIds", role("QA Engineer")).agents.map(({ agent, team }) => [agent.name, team.name]), [["Alice", "Équipe"]]);
+  replaceUsage(state.config, state.library, "roleIds", role("QA Engineer"), role("Code Reviewer"));
+  replaceUsage(state.config, state.library, "models", "opus", undefined, "Claude");
+  assert.deepEqual(state.library.teams[0].agents.map(({ roleId, model }) => [roleId, model]), [[role("Code Reviewer"), ""], [role("Tech Lead"), "sonnet"]]);
   // L'ancien tableau reste intact : il permet d'annuler si l'enregistrement échoue.
-  assert.equal(previousAgents[0].roleId, role("QA Engineer"));
-  assert.deepEqual(thread, before);
+  assert.equal(previous[0].agents[0].roleId, role("QA Engineer"));
 });
 
 test("permissions : elles valent pour un seul dossier et dépendent de l'écriture", () => {

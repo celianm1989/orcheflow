@@ -43,7 +43,7 @@ export function createLink({ connect, project, retryDelaysMs, narrator, send, wr
       if (!called.has(provider)) {
         called.add(provider);
         // Seuls les agents réellement appelés figurent dans l'historique, avec les instructions transmises.
-        send({ type: "agent.call", provider, role: agent.role, model: models[provider], agent: { id: agent.id, name: agent.name, instructions: agent.instructions } });
+        send({ type: "agent.call", provider, role: agent.role, model: models[provider], agent: { id: agent.id, name: agent.name, instructions: agent.instructions, ...(agent.team ? { team: agent.team.name } : {}) } });
       }
       return retryLostCalls(provider, () => agents[provider](prompt, signal, access), () => acted[provider], retryDelaysMs, send, signal);
     };

@@ -2,7 +2,10 @@ import { modelPattern, parseRole, providers, type AgentRole } from "./agent-role
 import { validQuestion, type DialogueQuestion } from "./dialogue.js";
 import { isRecord, type Provider } from "./errors.js";
 
-/** Agent d'un projet, tel que configuré au lancement. Le navigateur conserve l'équipe ; une session garde celle qu'elle a utilisée. */
+/** Équipe d'un agent, telle que configurée au lancement. Elle sert dans plusieurs projets : rien de propre à un projet n'y figure. */
+export interface AgentTeam { id: string; name: string; mission: string; instructions: string }
+
+/** Agent d'une équipe, tel que configuré au lancement. Le navigateur conserve les équipes ; une session garde celles qu'elle a utilisées. */
 export interface TeamAgent {
   id: string;
   name: string;
@@ -12,11 +15,14 @@ export interface TeamAgent {
   model: string;
   role: AgentRole;
   roleDescription: string;
-  /** Consignes propres à cet agent dans ce projet. */
+  /** Consignes propres à cet agent. */
   instructions: string;
+  /** Absente pour l'agent du terminal et les sessions antérieures aux équipes réutilisables. */
+  team?: AgentTeam;
 }
 
-export const teamLimits = { agents: 20, name: 60, description: 300, instructions: 4_000 };
+/** Le nombre d'agents n'est pas limité : seule la taille de la requête l'est. */
+export const teamLimits = { name: 60, description: 300, mission: 600, instructions: 4_000 };
 
 const itemTypes = ["objective", "question", "feature", "quality", "constraint", "prohibition", "condition", "expectation",
   "preference", "deliverable", "acceptance", "explanation", "decision"] as const;
@@ -101,29 +107,48 @@ const text = (value: unknown, max: number): string => typeof value === "string" 
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [];
 const strings = (value: unknown): string[] => list(value).filter((item): item is string => typeof item === "string");
 
+const validId = (id: unknown): id is string => typeof id === "string" && /^[\w-]{1,80}$/.test(id);
+
+function parseTeams(value: unknown): Map<string, AgentTeam> | undefined {
+  const teams = new Map<string, AgentTeam>();
+  if (value === undefined) return teams;
+  if (!Array.isArray(value)) return;
+  for (const item of value as unknown[]) {
+    if (!isRecord(item) || !validId(item.id) || teams.has(item.id) || typeof item.name !== "string" || !item.name.trim() || item.name.length > teamLimits.name ||
+        typeof item.mission !== "string" || item.mission.length > teamLimits.mission ||
+        typeof item.instructions !== "string" || item.instructions.length > teamLimits.instructions) return;
+    teams.set(item.id, { id: item.id, name: item.name.trim(), mission: item.mission.trim(), instructions: item.instructions.trim() });
+  }
+  return teams;
+}
+
 /** Renvoie undefined si une seule configuration est invalide : aucun agent n'est écarté en silence. */
-export function parseTeam(value: unknown): TeamAgent[] | undefined {
-  if (!Array.isArray(value) || value.length < 1 || value.length > teamLimits.agents) return;
+export function parseTeam(value: unknown, teamList?: unknown): TeamAgent[] | undefined {
+  const teams = parseTeams(teamList);
+  if (!teams || !Array.isArray(value) || value.length < 1) return;
   const agents: TeamAgent[] = [];
   for (const item of value as unknown[]) {
     if (!isRecord(item)) return;
     const { id, name, provider, model } = item;
     const role = parseRole(item.role);
     const roleDescription = isRecord(item.role) ? text(item.role.description, teamLimits.description) : "";
-    if (typeof id !== "string" || !/^[\w-]{1,80}$/.test(id) || agents.some((agent) => agent.id === id) ||
+    const team = typeof item.teamId === "string" ? teams.get(item.teamId) : undefined;
+    if (!validId(id) || agents.some((agent) => agent.id === id) || (item.teamId !== undefined && !team) ||
         typeof name !== "string" || !name.trim() || name.length > teamLimits.name || !role ||
         (provider !== providers[0] && provider !== providers[1]) ||
         typeof model !== "string" || (model !== "" && !modelPattern.test(model)) ||
         typeof item.description !== "string" || item.description.length > teamLimits.description ||
         typeof item.instructions !== "string" || item.instructions.length > teamLimits.instructions) return;
-    agents.push({ id, name: name.trim(), description: item.description.trim(), provider, model, role, roleDescription, instructions: item.instructions.trim() });
+    agents.push({ id, name: name.trim(), description: item.description.trim(), provider, model, role, roleDescription, instructions: item.instructions.trim(), ...(team ? { team } : {}) });
   }
   return agents;
 }
 
-export function agentLabel({ name, role }: Pick<TeamAgent, "name" | "role">): string {
-  return name.toLocaleLowerCase("fr") === role.name.toLocaleLowerCase("fr") ? name : `${name} — ${role.name}`;
+/** « Arthur — Software Engineering — Product Owner ». Un rôle identique au nom n'est pas répété. */
+export function labelOf({ name, team, role }: { name: string; team?: string; role: string }): string {
+  return [name, team, name.toLocaleLowerCase("fr") === role.toLocaleLowerCase("fr") ? undefined : role].filter(Boolean).join(" — ");
 }
+export const agentLabel = ({ name, role, team }: Pick<TeamAgent, "name" | "role" | "team">): string => labelOf({ name, team: team?.name, role: role.name });
 
 /** Questions écrites dans la demande. Elles servent à vérifier que l'analyse n'en oublie aucune. */
 export function explicitQuestions(message: string): string[] {
@@ -156,6 +181,12 @@ export function chooseBuilder(agents: readonly TeamAgent[]): TeamAgent | undefin
     agents.find(({ role }) => /ingénieur|engineer|tech lead|architecte/i.test(role.name) && !/qa|test/i.test(role.name)) ??
     agents.find(({ provider }) => provider === "Claude") ??
     agents.find(({ role }) => !/product|business|scrum|chef de projet/i.test(role.name)) ?? agents[0];
+}
+
+/** Agent qui contrôle le travail d'un autre : de préférence un rôle de contrôle, quelle que soit son équipe. */
+export function chooseReviewer(agents: readonly TeamAgent[], authorId: string): TeamAgent | undefined {
+  const others = agents.filter(({ id }) => id !== authorId);
+  return others.find(({ role }) => /qa|review|test/i.test(role.name)) ?? others[0];
 }
 
 /** Un bloc de code autour du JSON est accepté. */
@@ -207,7 +238,7 @@ function completeBugfix(items: TeamItem[], missions: TeamMission[], agents: read
   for (const write of writes) write.dependsOn.push(...reproduce.dependsOn, reproduce.id);
   const reviews = missions.filter(({ kind }) => kind === "review");
   if (!reviews.length) {
-    const reviewer = agents.find(({ id }) => id !== writes[0].agentId) ?? agents[0];
+    const reviewer = chooseReviewer(agents, writes[0].agentId) ?? agents[0];
     missions.push({ id: newId(), agentId: reviewer.id, title: "Contrôler la correction", kind: "review", items: [...actions], dependsOn: writes.map(({ id }) => id),
       mission: "Contrôle que la correction traite la cause, sans effet indésirable, à partir du diff et des exécutions du test avant et après." });
   } else for (const review of reviews) review.dependsOn.push(...writes.map(({ id }) => id));
@@ -389,7 +420,7 @@ export function resumePlan({ items, requestKind }: TeamResume, agents: readonly 
   const needsWrite = bugfix || requestKind === "build" || requestKind === "mixed";
   const open = items.filter(({ status }) => status === "todo").map(({ id }) => id);
   const builder = chooseBuilder(agents)!;
-  const reviewer = agents.find(({ id }) => id !== builder.id) ?? (bugfix ? builder : undefined);
+  const reviewer = chooseReviewer(agents, builder.id) ?? (bugfix ? builder : undefined);
   const missions: TeamMission[] = !open.length ? [] : [
     ...(bugfix ? [{ id: "M0", agentId: builder.id, title: "Reproduire le bug par un test", mission: reproductionText, kind: "reproduce" as const, items: [], dependsOn: [] }] : []),
     { id: "M1", agentId: builder.id, title: "Terminer le travail", kind: needsWrite ? "write" : "analysis", items: open, dependsOn: bugfix ? ["M0"] : [],

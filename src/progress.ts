@@ -5,12 +5,13 @@ import type { ErrorCode, Provider } from "./errors.js";
 import type { CheckStep } from "./project-checks.js";
 import { redact } from "./redact.js";
 import type { AgentRef, TeamEvent } from "./team.js";
+import { labelOf } from "./team-plan.js";
 
 export type ProgressKind = "info" | "step" | "handoff" | "file" | "success" | "warning" | "error";
 export interface ProgressMessage { type: "progress"; kind: ProgressKind; text: string; provider?: Provider }
 
 /** Premier appel réel d'un agent, avec la configuration qui lui est transmise. */
-export interface AgentCall { type: "agent.call"; provider: Provider; role?: AgentRole; model?: string; agent?: { id: string; name: string; instructions: string } }
+export interface AgentCall { type: "agent.call"; provider: Provider; role?: AgentRole; model?: string; agent?: { id: string; name: string; instructions: string; team?: string } }
 
 /** Événements déjà diffusés à l'interface et utiles au récit de l'exécution. */
 export type NarratedRecord =
@@ -161,7 +162,7 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
 
   /** Missions d'une équipe de projet. Chaque message vient d'une étape effectivement lancée ou terminée. */
   function team(record: Extract<TeamEvent, { type: `team.${string}` }>) {
-    const label = ({ name, role }: AgentRef) => excerpt(name.toLowerCase() === role.toLowerCase() ? name : `${name} — ${role}`, 130);
+    const label = (agent: AgentRef) => excerpt(labelOf(agent), 210);
     const begin = (agent: AgentRef, text: string) => {
       alreadySaid = new Set();
       reads = 0;

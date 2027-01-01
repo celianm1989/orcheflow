@@ -162,13 +162,13 @@ test("héritage : conversation, puis projet, puis Orcheflow, puis fournisseur", 
 
 test("suppression d’un rôle utilisé : usages signalés puis remplacés, historique intact", () => {
   const config = fresh();
-  const spaces = [{ name: "P", agents: [{ name: "Paul", provider: "Codex", roleId: "product-owner", model: "" }] }, { name: "Q", agents: [] }];
+  const library = { teams: [{ name: "P", agents: [{ name: "Paul", provider: "Codex", roleId: "product-owner", model: "" }] }, { name: "Q", agents: [] }] };
   const turns = [{ agents: { Codex: { role: "Product Owner", instructions: "Anciennes" } } }];
   const threads = [{ title: "T", turns }];
-  const usage = usageOf(config, spaces, "roleIds", "product-owner");
-  assert.deepEqual([usage.defaults, usage.agents.map(({ agent, space }) => [agent.name, space.name])], [true, [["Paul", "P"]]]);
-  replaceUsage(config, spaces, "roleIds", "product-owner", "tech-lead");
-  assert.deepEqual(spaces.map(({ agents }) => agents.map(({ roleId }) => roleId)), [["tech-lead"], []]);
+  const usage = usageOf(config, library, "roleIds", "product-owner");
+  assert.deepEqual([usage.defaults, usage.agents.map(({ agent, team }) => [agent.name, team.name])], [false, [["Paul", "P"]]]);
+  replaceUsage(config, library, "roleIds", "product-owner", "tech-lead");
+  assert.deepEqual(library.teams.map(({ agents }) => agents.map(({ roleId }) => roleId)), [["tech-lead"], []]);
   assert.deepEqual(config.defaults.roleIds, { Codex: "tech-lead", Claude: "developpeur-full-stack" });
   assert.equal(threads[0].turns[0].agents.Codex.instructions, "Anciennes");
 });
@@ -183,9 +183,10 @@ test("modèles : identifiants validés, fournisseurs séparés, liste locale fus
   assert.equal(modelProblem(config, "Codex", "opus", modelPattern.source), undefined);
   assert.equal(mergeModels(config, "Codex", [{ id: "gpt-6.2-sol", label: "Autre" }, { id: "gpt-6-luna", label: "Luna" }]), 1);
   assert.deepEqual(config.models.Codex.map(({ label }) => label), ["GPT-6.2-Sol", "Luna"]);
-  const spaces = [{ agents: providers.map((provider) => ({ provider, model: "gpt-6.2-sol" })) }];
-  replaceUsage(config, spaces, "models", "gpt-6.2-sol", undefined, "Codex");
-  assert.deepEqual(spaces[0].agents.map(({ model }) => model), ["", "gpt-6.2-sol"]);
+  const library = { teams: [{ agents: providers.map((provider) => ({ provider, model: "gpt-6.2-sol" })) }] };
+  assert.equal(usageOf(config, library, "models", "gpt-6.2-sol", "Codex").defaults, true);
+  replaceUsage(config, library, "models", "gpt-6.2-sol", undefined, "Codex");
+  assert.deepEqual(library.teams[0].agents.map(({ model }) => model), ["", "gpt-6.2-sol"]);
   assert.equal(config.defaults.models.Codex, "");
 });
 

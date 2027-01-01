@@ -340,3 +340,20 @@ summary { cursor: pointer; }
 .proposal-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0 8px; }
 .proposal > p { margin: 8px 0 0; font-size: 12px; }
 @media (max-width: 1080px) { .proposal-columns { grid-template-columns: minmax(0, 1fr); } .proposal-columns aside { order: -1; } }
+
+.team-group { display: grid; gap: 5px; margin-bottom: 6px; }
+.team-heading { display: flex; align-items: center; gap: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.team-heading strong { flex: 1; min-width: 0; }
+.config-row .space-icon { display: inline-grid; margin-right: 8px; vertical-align: middle; }
+.team-title { display: flex; align-items: center; gap: 12px; margin: 14px 0; }
+.team-title .space-icon { width: 42px; height: 42px; border-radius: 12px; font-size: 22px; }
+.dialog .team-title h3, .team-title p { margin: 0; font-size: 12px; }
+.dialog .team-title h3 { font-size: 18px; }
+.team-agents { display: grid; gap: 3px; margin: 7px 0 0; padding: 0; list-style: none; color: var(--muted); font-size: 12px; }
+.team-agents .agent-dot { margin-right: 7px; }
+.shared-notice { margin: 0; padding: 9px 12px; color: #f4d8b8; font-size: 12px; overflow-wrap: anywhere; border: 1px solid #6d5f45; border-radius: 9px; }
+.team-projects { display: grid; gap: 7px; max-height: 190px; margin: 0; padding: 10px 12px; overflow: auto; border: 1px solid #3c4c43; border-radius: 8px; }
+.team-projects legend { padding: 0 5px; font-size: 13px; font-weight: 650; }
+.team-projects p { margin: 0; font-size: 12px; }
+#space-team-picker { margin: 12px 0; }
+#config-content form ul { margin: 0; padding-left: 20px; font-size: 13px; overflow-wrap: anywhere; }

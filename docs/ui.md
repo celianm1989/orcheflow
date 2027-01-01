@@ -25,11 +25,11 @@ Si un serveur tourne déjà sur ce port, redémarrez-le avec la nouvelle configu
 
 ## Projets
 
-Un projet regroupe des conversations autour d’un même dossier, avec ses instructions, ses fichiers de référence, sa mémoire et ses réglages d’agents. La barre latérale distingue les **Projets**, dépliables, et les **Conversations indépendantes**. Une conversation indépendante rejoint un projet à sa prochaine demande (voir **Demande à l’équipe**).
+Un projet regroupe des conversations autour d’un même dossier, avec ses instructions, ses fichiers de référence, sa mémoire et les équipes qui lui sont associées. La barre latérale distingue les **Projets**, dépliables, et les **Conversations indépendantes**. Une conversation indépendante rejoint un projet à sa prochaine demande (voir **Demande à l’équipe**).
 
 - **＋** à côté de **Projets** crée un projet. Le nom et le dossier sont obligatoires ; la description, l’icône, la couleur, les instructions et la mémoire se modifient ensuite dans **Paramètres**.
-- Cliquer sur un projet ouvre son accueil, avec les rubriques **Conversations**, **Agents**, **Instructions**, **Fichiers**, **Mémoire** et **Paramètres**. Un message envoyé depuis l’accueil démarre une nouvelle conversation, tout comme le **＋** de la ligne du projet.
-- Sur l’accueil, le panneau **Équipe d’agents** modifie la configuration par défaut du projet : plafond d’appels et cycles de correction. Une conversation du projet suit ces réglages tant qu’elle ne choisit pas les siens (voir **Configuration des agents**).
+- Cliquer sur un projet ouvre son accueil, avec les rubriques **Conversations**, **Équipes**, **Permissions**, **Instructions**, **Fichiers**, **Mémoire** et **Paramètres**. Un message envoyé depuis l’accueil démarre une nouvelle conversation, tout comme le **＋** de la ligne du projet.
+- Sur l’accueil, le panneau de droite modifie la configuration par défaut du projet : plafond d’appels et cycles de correction. Une conversation du projet suit ces réglages tant qu’elle ne choisit pas les siens (voir **Configuration des agents**).
 - Une conversation de projet hérite du dossier principal. Le bouton **Utiliser** du panneau **Fichiers du dossier** choisit un sous-dossier. Le bandeau au-dessus des messages indique le projet, le dossier principal et le dossier courant. Pour utiliser un autre dossier, cliquez sur **Changer de dossier…** (en haut de la page, au-dessus des messages ou sur l’accueil) : toutes les conversations du projet suivent. Le même bouton change le dossier d’une conversation indépendante, sans toucher aux autres.
 - **Déplacer**, sous chaque conversation de la liste et au-dessus de ses messages, la rattache à un projet existant ou à un nouveau projet, ou la rend indépendante, et annonce les effets avant de valider.
 - **Archiver** range le projet à part et bloque ses exécutions jusqu’à **Restaurer**. **Supprimer** demande une confirmation, efface les données du projet dans Orcheflow et rend ses conversations indépendantes. Le dossier et ses fichiers ne sont jamais supprimés.
@@ -48,21 +48,39 @@ La mémoire est un texte libre, prérempli avec des rubriques : objectifs, déci
 
 Une demande ne contient que le contexte du projet de sa conversation. Après un déplacement, les échanges réalisés dans l’ancien projet restent visibles mais ne sont plus transmis. Les échanges tenus hors de tout projet suivent la conversation. Deux projets associés au même dossier partagent les fichiers de ce dossier.
 
-## Équipe d’un projet
+## Équipes
 
-Un **fournisseur** (Codex ou Claude) exécute un **modèle**. Un **rôle** est un profil réutilisable de la bibliothèque globale. Un **agent** réunit, dans un seul projet, un nom, un fournisseur, un modèle, un rôle et des instructions complémentaires. Une **mission** est le travail confié à un agent pour une demande.
+Un **fournisseur** (Codex ou Claude) exécute un **modèle**. Un **rôle** est un profil réutilisable. Un **agent** réunit un nom, un fournisseur, un modèle, un rôle et des instructions complémentaires. Une **équipe** réunit des agents autour d’une mission collective. Une **mission** est le travail confié à un agent pour une demande.
+
+Les équipes forment une bibliothèque commune, dans **⚙ Configuration › Équipes**. Un projet peut en utiliser plusieurs, et une équipe peut servir dans plusieurs projets. L’association est une référence : l’équipe n’est pas copiée.
+
+### Bibliothèque
+
+La rubrique permet de rechercher, filtrer par catégorie, créer, ouvrir, modifier, dupliquer et supprimer une équipe. La fiche d’une équipe contient son nom, sa description, sa mission, sa catégorie, son icône, sa couleur, ses instructions Markdown, ses projets et ses agents. Deux équipes ne peuvent pas porter le même nom.
+
+Orcheflow fournit huit équipes : Software Engineering, AI Engineering, Product Management, Product Design, Quality Engineering, Learning & Education, Security & Architecture et Technical Documentation. Leurs agents utilisent les rôles de votre bibliothèque et vos modèles par défaut, dont l’accès n’est pas vérifié. Elles se modifient, se dupliquent et se suppriment ; une équipe supprimée ne revient pas.
 
 ### Agents
 
-La rubrique **Agents** d’un projet permet de créer, modifier, dupliquer, activer, désactiver et supprimer ses agents, 20 au plus. Plusieurs agents peuvent partager un fournisseur, un modèle ou un rôle. Le modèle proposé dépend du fournisseur : si vous changez de fournisseur, un modèle incompatible est remplacé par le modèle par défaut et un message l’indique. Les agents sont enregistrés avec le projet, clé `orcheflow.projects.v1`.
+La fiche d’une équipe permet d’ajouter, modifier, dupliquer, activer, désactiver et supprimer ses agents. Leur nombre n’est pas limité ; seule la taille d’une demande l’est, à 2 Mo. Plusieurs agents peuvent partager un fournisseur, un modèle ou un rôle. Si vous changez de fournisseur, un modèle incompatible est remplacé par le modèle par défaut et un message l’indique.
 
-Supprimer un agent conserve les conversations et ses productions. Supprimer un rôle ou un modèle utilisé demande une confirmation et indique les agents concernés.
+### Modifier ou supprimer une équipe partagée
+
+Une modification vaut pour les prochaines exécutions de tous les projets associés, dont la fiche donne la liste. L’exécution en cours et l’historique ne changent pas. Pour une variante propre à un projet, dupliquez l’équipe et associez la copie.
+
+Avant une suppression, Orcheflow indique les projets, les équipes par défaut et les conversations concernés, puis demande une confirmation. Les projets, les conversations, les fichiers, les productions et l’historique sont conservés. Supprimer un rôle ou un modèle utilisé indique aussi les agents concernés.
+
+### Équipes d’un projet
+
+La rubrique **Équipes** d’un projet permet d’associer une équipe existante, d’en créer une, de choisir l’équipe par défaut et de retirer une équipe sans la supprimer de la bibliothèque. Un nouveau projet reçoit l’équipe choisie dans **Général**, Software Engineering au départ.
 
 ### Demande à l’équipe
 
-**Équipe du projet · orchestration autonome** est le seul mode de collaboration de l’interface. L’équipe appartient à un projet : lorsque vous envoyez une demande depuis une conversation indépendante, celle-ci rejoint le projet qui utilise son dossier, avec son équipe et ses permissions. Si aucun projet actif ne l’utilise, Orcheflow en crée un, avec un agent Codex et un agent Claude, sans permission d’écriture. Le panneau de droite l’annonce avant l’envoi et le sous-dossier choisi est conservé.
+**Équipes du projet · orchestration autonome** est le seul mode de collaboration de l’interface. Les équipes se choisissent dans un projet : lorsque vous envoyez une demande depuis une conversation indépendante, celle-ci rejoint le projet qui utilise son dossier, avec son équipe par défaut et ses permissions. Si aucun projet actif ne l’utilise, Orcheflow en crée un, avec l’équipe des nouveaux projets, sans permission d’écriture. Le panneau de droite l’annonce avant l’envoi et le sous-dossier choisi est conservé.
 
-Tous les agents actifs participent, sauf si vous en décochez dans le panneau de droite. **S’adresser à** limite la demande à un seul agent.
+Une nouvelle conversation utilise l’équipe par défaut du projet. Le panneau de droite permet d’ajouter d’autres équipes du projet, d’en retirer et de décocher des agents. Le choix vaut pour la prochaine demande et reste propre à la conversation. **S’adresser à** limite la demande à un seul agent.
+
+Les agents participants sont disponibles, pas tous appelés : celui qui analyse la demande choisit ceux dont les compétences sont nécessaires, dans la limite du plafond d’appels. Si plusieurs équipes ont le même rôle, il retient l’agent le plus adapté à la mission. Ce choix vient d’un modèle : pour l’imposer, décochez des agents ou adressez-vous à un seul.
 
 1. Un agent analyse la demande. Orcheflow en tire une liste d’éléments : objectifs, questions, exigences, contraintes, interdictions, conditions, attentes, préférences et livrables. Une question écrite avec un point d’interrogation est ajoutée même si l’agent l’oublie. Une demande simple s’arrête à ce premier appel.
 2. Les missions s’exécutent l’une après l’autre, selon leurs dépendances. Chaque agent reçoit son profil, les éléments qui le concernent, les contraintes et les résultats dont il dépend.
@@ -129,7 +147,7 @@ Pour un bug, l’interaction dans la page est testée si l’agent écrit un tes
 
 ### Projets existants
 
-Au premier chargement, chaque projet reçoit deux agents, **Codex** et **Claude**, avec ses rôles et modèles actuels. Un serveur démarré avant cette version ne convient plus à l’interface : redémarrez-le.
+Au premier chargement, les agents de chaque projet sont rangés dans une équipe de la bibliothèque qui porte le nom du projet et devient son équipe par défaut. Les identifiants, rôles, modèles, instructions, conversations et réglages sont conservés. Un projet sans agents enregistrés reçoit une équipe avec un agent **Codex** et un agent **Claude**. La reprise n’a lieu qu’une fois et l’ancienne liste d’agents reste dans les données du projet, sans être utilisée. Un serveur démarré avant cette version ne convient plus à l’interface : redémarrez-le.
 
 ### Anciennes conversations
 
@@ -139,7 +157,7 @@ En ligne de commande, `npm.cmd start -- "Votre tâche"` garde l’enchaînement 
 
 ## Configuration des agents
 
-Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre trois rubriques : **Général** (limites par défaut, rôles des deux agents d’un nouveau projet), **Rôles** et **Modèles**. Tout est enregistré dans `localStorage`, clé `orcheflow.config.v1`.
+Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre quatre rubriques : **Général** (limites par défaut, équipe d’un nouveau projet), **Rôles**, **Modèles** et **Équipes**. Tout est enregistré dans `localStorage`, clé `orcheflow.config.v1`, et `orcheflow.teams.v1` pour les équipes.
 
 ### Rôles
 
@@ -157,7 +175,7 @@ Orcheflow ajoute lui-même à chaque agent des instructions communes : autonomie
 2. Instructions communes, puis règle qui subordonne le rôle à ces contraintes.
 3. Règle d’emploi des consignes du projet.
 4. Mission de l’étape et format de réponse attendu.
-5. Données en JSON : profil du rôle, consignes et contexte du projet, demande avec les échanges utiles, critères d’acceptation s’il y en a, puis productions des autres agents.
+5. Données en JSON : mission et instructions de l’équipe, profil du rôle, instructions de l’agent, consignes et contexte du projet, demande avec les échanges utiles, critères d’acceptation s’il y en a, puis productions des autres agents.
 
 Les rôles saisis en texte libre dans les versions précédentes sont repris une fois. « Ingénieur développeur » devient **Développeur Full Stack** ; les autres textes inconnus deviennent des rôles personnalisés.
 
@@ -173,11 +191,11 @@ Ajouter, modifier ou retirer un modèle ne change rien chez le fournisseur ni da
 
 ### Priorité
 
-Le rôle et le modèle se règlent pour chaque agent, dans la rubrique **Agents** du projet. Pour le plafond d’appels et les cycles de correction, le premier réglage trouvé s’applique : la conversation, puis son projet, puis **Général**. Modifier une conversation ne touche pas les autres.
+Le rôle et le modèle se règlent pour chaque agent, dans la fiche de son équipe. Pour le plafond d’appels et les cycles de correction, le premier réglage trouvé s’applique : la conversation, puis son projet, puis **Général**. Modifier une conversation ne touche pas les autres.
 
 ### Historique
 
-Chaque exécution garde, dans le bloc **Agents**, le rôle de chaque agent appelé, ses instructions telles qu’envoyées, le modèle demandé et le modèle utilisé. La CLI Claude indique le modèle utilisé ; `codex exec --json` ne le communique pas, et Orcheflow l’écrit. Modifier un rôle ne change pas les exécutions passées.
+Chaque exécution garde, dans le bloc **Agents**, les équipes choisies, leur mission, leurs instructions et leurs participants, puis le rôle de chaque agent appelé, ses instructions telles qu’envoyées, le modèle demandé et le modèle utilisé. La CLI Claude indique le modèle utilisé ; `codex exec --json` ne le communique pas, et Orcheflow l’écrit. Modifier ou supprimer un rôle, un agent ou une équipe ne change pas les exécutions passées.
 
 ## Travail dans un projet
 
@@ -234,7 +252,7 @@ Sans permission d’écriture, l’équipe produit une réponse ou une propositi
 
 Chaque demande à l’équipe est une **session**, enregistrée par Orcheflow dans `%USERPROFILE%\.orcheflow\sessions\<identifiant>`. Le web et le terminal lisent la même session et les mêmes permissions. Pour un autre emplacement, définissez `ORCHEFLOW_HOME` avec la même valeur pour les deux.
 
-La session garde la demande, le dossier, les agents et leur fournisseur, les décisions, les missions, les vérifications, le diff et l’état de chaque fichier. Elle contient aussi le contenu des fichiers proposés. Rien n’est supprimé automatiquement : pour effacer une session, supprimez son dossier.
+La session garde la demande, le dossier, les agents, leur équipe et leur fournisseur, les décisions, les missions, les vérifications, le diff et l’état de chaque fichier. Elle contient aussi le contenu des fichiers proposés. Rien n’est supprimé automatiquement : pour effacer une session, supprimez son dossier.
 
 Depuis le dossier d’Orcheflow, en remplaçant le chemin par celui de votre projet :
 

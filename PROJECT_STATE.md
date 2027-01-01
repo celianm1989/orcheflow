@@ -247,3 +247,14 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - 24e rôle prédéfini, `ai-architect`, sans lien avec un projet particulier. Il s’ajoute une fois aux bibliothèques existantes, comme le rédacteur LinkedIn.
 - Sans Product Owner, Product Manager ni Business Analyst dans l’équipe, il peut prendre l’analyse de la demande, comme Tech Lead et Architecte logiciel.
 - Vérifications : 221 tests simulés, lancés fichier par fichier, et typecheck réussis. Aucun appel LLM réel ; profil non essayé avec de vrais agents.
+
+## Équipes réutilisables — 1er janvier 2027
+
+- Les équipes quittent les projets pour une bibliothèque commune (`orcheflow.teams.v1`), gérée dans Configuration › Équipes. Un projet garde les identifiants de ses équipes et son équipe par défaut ; une conversation, ceux qu’elle a choisis.
+- Huit équipes prédéfinies dans `src/default-teams.ts`, avec les rôles existants. Comme les rôles, elles sont proposées une seule fois.
+- Migration : une équipe par ancien projet, à l’identifiant `projet-<id du projet>`, avec les mêmes agents. Un démarrage interrompu se reprend sans double. `space.agents` reste en place sans être lu.
+- L’agent qui analyse la demande voit les équipes et leurs missions, et choisit les agents utiles. Chaque agent reçoit les instructions de sa seule équipe. Les messages d’avancement, les sessions et le terminal nomment l’équipe.
+- La limite de 20 agents est retirée. Les permissions, les budgets et les connecteurs n’ont pas changé.
+- Les conversations gardent une copie des équipes et agents utilisés à chaque demande.
+- Vérifications : 228 tests simulés et typecheck réussis ; migration, second démarrage, création, association, demande à deux équipes, renommage pendant une exécution, suppression et échec d’enregistrement essayés dans un navigateur avec des agents simulés. Aucun appel LLM réel.
+- Limites : le choix des agents entre plusieurs équipes dépend du modèle et n’a pas été essayé avec de vrais agents. Les équipes restent dans le navigateur : la commande `team` lance toujours un seul agent, mais reprend une session web avec ses équipes. Deux onglets ouverts en même temps peuvent écraser leurs modifications de configuration, comme avant.

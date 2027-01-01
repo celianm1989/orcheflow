@@ -8,6 +8,7 @@ import { basename, isAbsolute, join, parse, relative, resolve, sep } from "node:
 import { classifyError, formatError, isRecord, type Provider } from "../errors.js";
 import { modelPattern } from "../agent-role.js";
 import { defaultRoles } from "../default-roles.js";
+import { defaultTeams } from "../default-teams.js";
 import type { ListedModel } from "../connectors/codex-models.js";
 import type { DialogueAnswer, DialogueQuestion } from "../dialogue.js";
 import { sensitiveName } from "../project-context.js";
@@ -90,7 +91,7 @@ async function readRequest(request: IncomingMessage) {
   const space = data.space === undefined ? undefined : parseSpace(data.space);
   if (data.space !== undefined && !space) throw new InvalidRequest(400, "Le contexte du projet est invalide ou trop long.");
   if (data.mode !== "team") throw new InvalidRequest(400, "Ce mode de collaboration n’existe plus. Rechargez la page, puis renvoyez votre demande à l’équipe du projet.");
-  const agents = parseTeam(data.agents);
+  const agents = parseTeam(data.agents, data.teams);
   if (!agents) throw new InvalidRequest(400, "Équipe invalide : chaque agent doit avoir un nom, un fournisseur, un modèle et un rôle valides.");
   if (typeof data.maxCalls !== "number" || !Number.isInteger(data.maxCalls) || data.maxCalls < 2 || data.maxCalls > 12 ||
       typeof data.maxCycles !== "number" || !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > 3) {
@@ -245,7 +246,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         }
         if (url.pathname === "/api/projects") {
           json(response, 200, {
-            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true, supportsSessions: true, availableProviders: available,
+            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, defaultTeams, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true, supportsSessions: true, availableProviders: available,
             projects: projects.map(({ id, name, root }) => ({ id, name, root })),
           });
           return;

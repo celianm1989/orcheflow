@@ -1,6 +1,6 @@
 # Orcheflow
 
-Orcheflow fait collaborer Codex et Claude sur un projet de votre ordinateur, depuis une interface web locale ou le terminal. Vous composez une équipe d’agents avec leurs rôles ; Orcheflow répartit la demande, fait contrôler le travail et présente le résultat.
+Orcheflow fait collaborer Codex et Claude sur un projet de votre ordinateur, depuis une interface web locale ou le terminal. Vous composez des équipes d’agents réutilisables d’un projet à l’autre ; Orcheflow répartit la demande, fait contrôler le travail et présente le résultat.
 
 *Orcheflow is a local orchestrator that lets Codex and Claude work together on a project on your computer. The interface and docs are in French; issues and pull requests in English are welcome.*
 

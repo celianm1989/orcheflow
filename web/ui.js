@@ -1,5 +1,6 @@
 import {
-  agentColors, agentCopyName, agentProblem, chooseParticipant, compatibleModel, createAgent, defaultTeam, migrateTeams, participantsOf, removeAgent, teamPayload, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
+  agentColors, agentCopyName, agentProblem, associateTeam, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createLibrary, createTeam, defaultTeamOf, dissociateTeam, loadLibrary, migrateTeams, participantsOf,
+  refreshDefaultTeams, saveLibrary, selectedTeams, teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
   chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions, sameFolder,
   migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage,
   resolveSetting, roleLimits, roleProblem, saveConfig, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns, usageOf,
@@ -20,6 +21,7 @@ let storage;
 try { storage = window.localStorage; } catch { storage = undefined; }
 let conversations = storage ? loadConversations(storage) : [];
 let config; // Absent si le serveur en cours d'exécution ne connaît pas encore la configuration des agents.
+let library; // Équipes communes à tous les projets. Absente dans les mêmes cas.
 let defaultRoles = [];
 let modelPattern;
 let canListModels = false;
@@ -30,6 +32,7 @@ let activeThread;
 // Un « space » est un projet Orcheflow; `thread.project` désigne le dossier de travail d'une conversation.
 let spaces = storage ? loadSpaces(storage) : [];
 let activeSpace; // Projet dont l'accueil est affiché, sans conversation active.
+let homeChoice = {}; // Équipes et participants choisis sur cet accueil, pour la conversation que l'envoi créera.
 let sensitiveNames; // Absent si le serveur en cours d'exécution ne connaît pas encore les projets.
 let activeRequest;
 let supportsSessions = false; // Faux si le serveur en cours d'exécution ne conserve pas encore les sessions.
@@ -53,10 +56,18 @@ function saveSpacesNow() {
   return false;
 }
 
+function saveLibraryNow() {
+  if (storage && saveLibrary(storage, library)) return true;
+  configMessage("Enregistrement impossible : le stockage local est indisponible ou plein.");
+  return false;
+}
+
 const spaceOf = (thread) => spaces.find((space) => space.id === thread?.spaceId);
 const currentSpace = () => activeThread ? spaceOf(activeThread) : activeSpace;
-/** L'équipe appartient à un projet : une conversation indépendante rejoint celui de son dossier lors de l'envoi. */
+/** Les équipes se choisissent dans un projet : une conversation indépendante rejoint celui de son dossier lors de l'envoi. */
 const folderSpace = (root) => spaces.find((space) => !space.archived && sameFolder(space.folder.root, root));
+const choice = () => activeThread ?? homeChoice;
+const teamById = (id) => library?.teams.find((team) => team.id === id);
 const teamSpace = () => currentSpace() ?? (activeThread?.project ? folderSpace(activeThread.project.root) : undefined);
 const currentFolder = () => activeThread?.project ?? activeSpace?.folder;
 const byActivity = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
@@ -82,13 +93,14 @@ function saveSettings(values) {
   if (activeThread) touchConversation(activeThread); else saveSpacesNow();
 }
 
-/** Participants de la conversation et destinataire de la prochaine demande. */
+/** Équipes et participants de la conversation, et destinataire de la prochaine demande. */
 function showTeam() {
   const space = teamSpace();
   const joined = currentSpace();
   byId("manage-agents").hidden = !joined;
   byId("addressee-field").hidden = !joined || !supportsTeams;
   byId("team-permissions").hidden = !supportsTeams || demoMode || !currentFolder();
+  byId("team-picker").hidden = true;
   if (!supportsTeams) { byId("team-summary").textContent = restartNotice; byId("participants").replaceChildren(); return; }
   const granted = permissionsFor(space, (activeThread?.project ?? space?.folder)?.root);
   byId("edit-permissions").hidden = !supportsPermissions || !joined;
@@ -97,24 +109,37 @@ function showTeam() {
     : granted.write
     ? `Permissions du projet : ${permissionKeys.filter((key) => granted[key]).map((key) => permissionTexts[key][0].toLowerCase()).join(", ")}.`
     : "Permissions du projet : lecture seule. Si votre demande exige des fichiers, Orcheflow demandera votre accord.";
-  const members = participantsOf(space, activeThread);
-  const active = (space?.agents ?? []).filter((agent) => agent.active);
-  const wanted = activeThread ? activeThread.targetAgentId : addressee.value;
-  addressee.replaceChildren(new Option("Toute l’équipe · Orcheflow choisit les agents utiles", ""), ...members.map((agent) => new Option(`${agent.name} · ${roleName(agent)}`, agent.id)));
+  const selected = selectedTeams(library, space, choice());
+  const members = participantsOf(library, space, choice());
+  const active = selected.flatMap((team) => team.agents.filter((agent) => agent.active));
+  const wanted = choice().targetAgentId;
+  addressee.replaceChildren(new Option(`${selected.length > 1 ? "Toutes les équipes choisies" : "Toute l’équipe"} · Orcheflow choisit les agents utiles`, ""),
+    ...members.map((agent) => new Option([agent.name, ...(selected.length > 1 ? [agent.team.name] : []), roleName(agent)].join(" · "), agent.id)));
   addressee.value = members.some(({ id }) => id === wanted) ? wanted : "";
-  byId("team-summary").textContent = !space ? "Conversation indépendante. À l’envoi, Orcheflow créera un projet pour ce dossier, avec un agent Codex et un agent Claude, et y rattachera la conversation."
-    : !joined ? `Conversation indépendante. À l’envoi, elle rejoindra le projet « ${space.name} », qui utilise ce dossier, avec son équipe et ses permissions.`
-    : !active.length ? "Aucun agent actif. Créez ou activez un agent pour lancer une demande."
-    : !activeThread ? `${active.length} agent(s) actif(s). Chaque conversation peut limiter ses participants.`
-      : !members.length ? "Aucun participant. Cochez au moins un agent."
-        : activeThread.agentIds ? `${members.length} participant(s) sur ${active.length} agent(s) actif(s).` : "Tous les agents actifs participent.";
-  byId("participants").replaceChildren(...active.map((agent) => {
-    const label = node("label", undefined, "participant");
-    const box = node("input"); box.type = "checkbox"; box.checked = members.includes(agent); box.hidden = !activeThread || !joined;
-    box.onchange = () => { chooseParticipant(space, activeThread, agent.id, box.checked); touchConversation(); showTeam(); syncControls(); };
-    const words = node("span"); words.append(node("strong", agent.name), node("small", `${agent.provider} · ${roleName(agent)}`));
-    label.append(box, agentDot(agent), words);
-    return label;
+  const newTeam = teamById(library.newProjectTeamId);
+  byId("team-summary").textContent = !space ? `Conversation indépendante. À l’envoi, Orcheflow créera un projet pour ce dossier, ${newTeam ? `avec l’équipe « ${newTeam.name} »` : "sans équipe"}, et y rattachera la conversation.`
+    : !joined ? `Conversation indépendante. À l’envoi, elle rejoindra le projet « ${space.name} », qui utilise ce dossier, avec son équipe par défaut et ses permissions.`
+    : !teamsOf(library, space).length ? "Aucune équipe dans ce projet. Associez-en une pour lancer une demande."
+    : !selected.length ? "Aucune équipe choisie. Ajoutez-en une ci-dessous."
+    : !active.length ? "Aucun agent actif dans cette sélection. Activez un agent ou ajoutez une équipe."
+    : !members.length ? "Aucun participant. Cochez au moins un agent."
+    : choice().agentIds ? `${members.length} participant(s) sur ${active.length} agent(s) actif(s).` : "Tous les agents actifs participent.";
+  byId("team-picker").hidden = !joined || teamsOf(library, space).length === selected.length;
+  const change = (action) => { action(); if (activeThread) touchConversation(); showTeam(); syncControls(); };
+  byId("participants").replaceChildren(...selected.map((team) => {
+    const group = node("div", undefined, "team-group"); group.setAttribute("role", "group"); group.setAttribute("aria-label", `Équipe ${team.name}`);
+    const heading = node("div", undefined, "team-heading"); heading.title = team.mission;
+    heading.append(spaceIcon(team), node("strong", team.name));
+    if (joined) heading.append(named(textButton("✕", () => change(() => chooseTeam(library, space, choice(), team.id, false)), "thread-action"), `Retirer l’équipe ${team.name} de la conversation`));
+    group.append(heading, ...team.agents.filter((agent) => agent.active).map((agent) => {
+      const label = node("label", undefined, "participant");
+      const box = node("input"); box.type = "checkbox"; box.checked = members.some(({ id }) => id === agent.id); box.hidden = !joined;
+      box.onchange = () => change(() => chooseParticipant(library, space, choice(), agent.id, box.checked));
+      const words = node("span"); words.append(node("strong", agent.name), node("small", `${agent.provider} · ${roleName(agent)}`));
+      label.append(box, agentDot(agent), words);
+      return label;
+    }));
+    return group;
   }));
 }
 
@@ -133,7 +158,7 @@ function permissionsSection(space) {
     box.checked = granted[key];
     box.disabled = space.archived || Boolean(activeRequest) || (key !== "write" && !granted.write);
     box.onchange = async () => {
-      if (box.checked && !window.confirm(`${title}, dans « ${root} », pour toutes les prochaines demandes à l’équipe de ce projet ?\n\n${help}`)) { box.checked = false; return; }
+      if (box.checked && !window.confirm(`${title}, dans « ${root} », pour toutes les prochaines demandes de ce projet, quelles que soient ses équipes ?\n\n${help}`)) { box.checked = false; return; }
       const previous = space.permissions;
       space.permissions = { ...granted, root, [key]: box.checked };
       try {
@@ -148,7 +173,7 @@ function permissionsSection(space) {
     return label;
   });
   const section = homeSection("Permissions", undefined, node("p", `Dossier concerné : ${root}`, "home-text"), ...rows,
-    node("p", "Sans permission, Orcheflow pose la question pendant l’exécution et votre réponse ne vaut que pour la demande en cours. Le rôle d’un agent n’accorde rien. Les agents n’ont jamais accès aux commandes, au réseau, à Git, ni aux fichiers situés hors du dossier. Ces permissions valent pour ce dossier, dans cette page et dans le terminal.", "muted"));
+    node("p", "Sans permission, Orcheflow pose la question pendant l’exécution et votre réponse ne vaut que pour la demande en cours. Ni une équipe, ni le rôle d’un agent n’accordent de permission. Les agents n’ont jamais accès aux commandes, au réseau, à Git, ni aux fichiers situés hors du dossier. Ces permissions valent pour ce dossier, dans cette page et dans le terminal.", "muted"));
   section.classList.add("permissions-section");
   return section;
 }
@@ -174,9 +199,9 @@ function syncControls() {
   byId("send").disabled = locked || !available || !input.value.trim();
   if (activeThread?.workspaceMissing || space?.archived || (activeSpace && !activeThread && activeSpace.folderMissing)) byId("send").disabled = true;
   const team = teamSpace();
-  if (supportsTeams && team && !participantsOf(team, activeThread).length) byId("send").disabled = true;
+  if (supportsTeams && team && !participantsOf(library, team, choice()).length) byId("send").disabled = true;
   addressee.disabled = locked;
-  for (const control of document.querySelectorAll("#participants input, #space-home button")) control.disabled = locked;
+  for (const control of document.querySelectorAll("#participants input, #participants button, #team-picker input, #space-home button, #space-home .picker input")) control.disabled = locked;
   byId("manage-agents").disabled = locked;
   byId("edit-permissions").disabled = locked;
   byId("stop").hidden = !running;
@@ -307,7 +332,7 @@ function touchConversation(thread = activeThread) {
 }
 
 /** Les modes autres que l'équipe n'existent plus : leurs anciennes exécutions restent lisibles. */
-const modeLabels = { workflow: "Proposition, critique et révision", dialogue: "Dialogue", "autonomous-dialogue": "Dialogue autonome", autonomous: "Produit autonome", team: "Équipe du projet" };
+const modeLabels = { workflow: "Proposition, critique et révision", dialogue: "Dialogue", "autonomous-dialogue": "Dialogue autonome", autonomous: "Produit autonome", team: "Équipes du projet" };
 const connectionCauses = {
   "idle-timeout": "aucune donnée reçue du service", "connect-failed": "connexion au service impossible",
   "stream-closed": "réponse coupée par le service ou le réseau", "rate-limited": "trop de requêtes", quota: "crédits ou quota épuisés",
@@ -690,7 +715,7 @@ function teamTurn(turn) {
     block.append(node("summary", `Productions des agents · ${produced.length}`), ...produced.map(({ agent, title, text }) => {
       const bubble = node("article", undefined, "message agent");
       bubble.style.setProperty("border-left-color", turn.team.colors?.[agent.id] ?? "");
-      bubble.append(node("span", `${agent.name} · ${agent.role} · ${agent.provider} · ${title}`, "message-label"), markdownView(text));
+      bubble.append(node("span", [agent.name, agent.team, agent.role, agent.provider, title].filter(Boolean).join(" · "), "message-label"), markdownView(text));
       return bubble;
     }));
     parts.push(block);
@@ -723,7 +748,7 @@ function teamTurn(turn) {
   if (turn === activeThread?.turns.at(-1) && canResume(turn) && supportsPermissions) {
     const again = textButton("Reprendre le travail", (event) => submit(event, turn), "resume");
     const team = teamSpace();
-    again.disabled = Boolean(activeRequest) || Boolean(team && !participantsOf(team, activeThread).length);
+    again.disabled = Boolean(activeRequest) || Boolean(team && !participantsOf(library, team, activeThread).length);
     parts.push(again);
   }
   if (!parts.length) parts.push(node("p", "Démarrage…", "muted"));
@@ -732,7 +757,7 @@ function teamTurn(turn) {
 
 function showMissions(turn) {
   byId("activity").replaceChildren(...(turn?.team?.missions ?? []).map(({ agent, title, status }) => {
-    const row = node("li", `${agent.name} · ${title} · ${missionStatuses[status]}`);
+    const row = node("li", [agent.name, agent.team, title, missionStatuses[status]].filter(Boolean).join(" · "));
     const mark = { started: "active", done: "done", failed: "failed" }[status];
     if (mark) row.dataset.status = mark;
     return row;
@@ -904,11 +929,17 @@ async function syncPermissions(space) {
   } catch { /* Le serveur refait ce contrôle avant toute écriture. */ }
 }
 
-/** Crée le projet d'un dossier, avec ses deux premiers agents. Renvoie undefined si l'enregistrement échoue. */
+/** Associe à un nouveau projet l'équipe choisie dans la configuration. */
+function giveFirstTeam(space) {
+  space.teamIds = [];
+  if (teamById(library?.newProjectTeamId)) associateTeam(space, library.newProjectTeamId);
+}
+
+/** Crée le projet d'un dossier. Renvoie undefined si l'enregistrement échoue. */
 function addSpace(folder) {
   const now = new Date().toISOString();
   const space = { id: newId(), createdAt: now, updatedAt: now, name: folder.name, description: "", icon: "📁", color: "#7fb069", instructions: "", memory: memoryTemplate, references: [], archived: false, folder, folderMissing: false, settings: {} };
-  space.agents = defaultTeam(config, space, now, newId);
+  giveFirstTeam(space);
   spaces.push(space);
   if (saveSpacesNow()) return space;
   spaces.pop();
@@ -979,6 +1010,7 @@ const joinPath = (folder) => [folder.root, folder.path].filter(Boolean).join(fol
 let spaceTab = "conversations";
 
 function openSpace(space, tab = "conversations") {
+  if (space !== activeSpace) homeChoice = {};
   activeThread = undefined;
   activeSpace = space;
   spaceTab = tab;
@@ -1037,7 +1069,7 @@ function renderSpaceHome(space) {
   const tabs = node("nav", undefined, "config-tabs space-tabs"); tabs.setAttribute("aria-label", "Rubriques du projet");
   const sections = {
     conversations: ["Conversations", () => [homeSection("Conversations", undefined, ...(threads.length ? threads : [node("p", "Écrivez votre demande ci-dessous pour démarrer la première conversation.", "muted")]))]],
-    ...(supportsTeams ? { agents: ["Agents", () => [agentsSection(space)]] } : {}),
+    ...(supportsTeams ? { teams: ["Équipes", () => [teamsSection(space)]] } : {}),
     ...(supportsPermissions ? { permissions: ["Permissions", () => [permissionsSection(space)]] } : {}),
     instructions: ["Instructions", () => [homeSection("Instructions", edit("instructions"), node("p", space.instructions || "Aucune instruction pour l’instant.", space.instructions ? "home-text" : "muted"),
       node("p", "Transmises à tous les agents du projet, à chaque exécution.", "muted"))]],
@@ -1059,50 +1091,64 @@ function renderSpaceHome(space) {
   byId("space-home").replaceChildren(title, folder, tabs, ...sections[spaceTab][1]());
 }
 
-/** Remplace l'équipe d'un projet. L'ancienne revient si l'enregistrement échoue. */
-function saveAgents(space, agents) {
-  const previous = space.agents;
-  space.agents = agents;
+/** Change les équipes associées aux projets. Rien ne change si l'enregistrement échoue. */
+function changeSpaces(change) {
+  const previous = spaces.map((space) => [space, space.teamIds, space.defaultTeamId]);
+  change();
   if (saveSpacesNow()) return true;
-  space.agents = previous;
+  for (const [space, teamIds, defaultTeamId] of previous) Object.assign(space, { teamIds, defaultTeamId });
+  configMessage("Enregistrement impossible : le stockage local est indisponible ou plein.");
+  return false;
+}
+
+/** Modifie la bibliothèque d'équipes. L'ancienne revient si l'enregistrement échoue ; une exécution en cours garde sa propre copie. */
+function changeLibrary(change) {
+  const previous = library;
+  library = structuredClone(library);
+  change(library);
+  if (saveLibraryNow()) { refreshAgents(); return true; }
+  library = previous;
   return false;
 }
 
 function refreshAgents() { render(); showTeam(); syncControls(); }
 
-function agentsSection(space) {
-  const rows = space.agents.map((agent) => {
-    const row = configRow(agent.name, agent.active ? "Actif" : "Inactif", `${agent.provider} · ${roleName(agent)} · ${modelLabel(agent.provider, agent.model)}`,
+const agentCount = (team) => { const active = team.agents.filter((agent) => agent.active).length; return `${active} agent(s) actif(s)${active < team.agents.length ? ` sur ${team.agents.length}` : ""}`; };
+const spaceNames = (items) => items.map((space) => `« ${space.name} »`).join(", ");
+
+/** Équipes associées à un projet. Elles restent dans la bibliothèque commune. */
+function teamsSection(space) {
+  const teams = teamsOf(library, space);
+  const first = defaultTeamOf(library, space);
+  const update = (change) => { if (changeSpaces(change)) refreshAgents(); };
+  const rows = teams.map((team) => {
+    const row = configRow(team.name, team === first ? "Par défaut" : team.category, team.mission,
+      named(textButton("Ouvrir l’équipe", () => openTeam(team.id)), `Ouvrir l’équipe ${team.name}`),
       ...(space.archived ? [] : [
-        named(textButton("Modifier", () => editAgent(space, agent)), `Modifier l’agent ${agent.name}`),
-        named(textButton("Dupliquer", () => editAgent(space, undefined, { ...agent, name: agentCopyName(space, agent.name) })), `Dupliquer l’agent ${agent.name}`),
-        named(textButton(agent.active ? "Désactiver" : "Activer", () => {
-          if (saveAgents(space, space.agents.map((item) => item === agent ? { ...agent, active: !agent.active, updatedAt: new Date().toISOString() } : item))) refreshAgents();
-        }), `${agent.active ? "Désactiver" : "Activer"} l’agent ${agent.name}`),
-        named(textButton("Supprimer", () => {
-          if (!window.confirm(`Supprimer l’agent « ${agent.name} » de ce projet ? Les conversations et ses productions passées sont conservées.`)) return;
-          const before = threadsOf(space).map((thread) => [thread, thread.agentIds, thread.targetAgentId]);
-          const agents = space.agents;
-          removeAgent(space, conversations, agent.id);
-          if (!saveSpacesNow()) {
-            space.agents = agents;
-            for (const [thread, agentIds, targetAgentId] of before) Object.assign(thread, { agentIds, targetAgentId });
-          }
-          refreshAgents();
-        }, "danger"), `Supprimer l’agent ${agent.name}`)]));
-    row.classList.toggle("inactive", !agent.active);
-    row.firstElementChild.firstElementChild.prepend(agentDot(agent));
-    if (agent.description) row.firstElementChild.append(node("p", agent.description, "muted"));
+        ...(team === first ? [] : [named(textButton("Utiliser par défaut", () => update(() => { space.defaultTeamId = team.id; })), `Utiliser l’équipe ${team.name} par défaut`)]),
+        named(textButton("Retirer du projet", () => {
+          const next = teams.find((item) => item !== team);
+          const effect = team !== first ? "" : next ? ` L’équipe par défaut deviendra « ${next.name} ».` : " Le projet n’aura plus d’équipe.";
+          if (!window.confirm(`Retirer l’équipe « ${team.name} » de ce projet ?${effect} Elle reste dans la bibliothèque et dans ses autres projets. Les conversations et l’historique sont conservés ; une conversation qui n’utilisait qu’elle devra en choisir une autre.`)) return;
+          update(() => dissociateTeam(space, team.id));
+        }, "danger"), `Retirer l’équipe ${team.name} du projet`)]));
+    row.firstElementChild.firstElementChild.prepend(spaceIcon(team));
+    const agents = node("ul", undefined, "team-agents");
+    agents.append(...team.agents.filter((agent) => agent.active).map((agent) => { const item = node("li"); item.append(agentDot(agent), `${agent.name} · ${agent.provider} · ${roleName(agent)}`); return item; }));
+    row.firstElementChild.append(agents.childElementCount ? agents : node("p", "Aucun agent actif.", "muted"));
     return row;
   });
   const list = node("div", undefined, "config-list"); list.append(...rows);
-  return homeSection("Agents", space.archived ? undefined : textButton("＋ Nouvel agent", () => editAgent(space)),
-    rows.length ? list : node("p", "Aucun agent. Créez-en un pour confier du travail à l’équipe.", "muted"),
-    node("p", "Une équipe peut réunir plusieurs agents du même fournisseur, du même modèle ou du même rôle. Un agent inactif garde sa configuration.", "muted"));
+  const others = () => library.teams.filter((team) => !space.teamIds.includes(team.id));
+  const { host } = configPicker("space-team-picker", "Associer une équipe existante", () => teamOptions(others()), undefined, (id) => update(() => associateTeam(space, id)));
+  return homeSection("Équipes", space.archived ? undefined : textButton("＋ Nouvelle équipe", () => { openConfig("teams"); editTeam(undefined, undefined, [space.id]); }),
+    rows.length ? list : node("p", "Aucune équipe. Associez-en une pour confier du travail aux agents.", "muted"),
+    ...(space.archived || !others().length ? [] : [host]),
+    node("p", "Une équipe peut servir dans plusieurs projets : la modifier vaut pour tous. Elle n’apporte aucune permission et ne transporte ni la mémoire, ni les fichiers d’un projet.", "muted"));
 }
 
 const agentForm = byId("agent-form");
-let editedAgent; // { space, agent } : `agent` est absent pour une création.
+let editedAgent; // { teamId, agentId } : `agentId` est absent pour une création.
 const agentModel = createPicker(byId("agent-model"), "Modèle", () => modelOptions(agentForm.provider.value), () => agentModelNotice());
 const agentRole = createPicker(byId("agent-role"), "Rôle", () => roleOptions(), () => showAgentRole());
 
@@ -1114,14 +1160,12 @@ function showAgentRole() {
   byId("agent-role-view").replaceChildren(...(role ? [markdownView(role.instructions)] : []));
 }
 
-function editAgent(space, agent, draft = agent) {
-  if (activeRequest) return;
-  if (!config) { setNotice(restartNotice); return; }
-  editedAgent = { space, agent };
-  const values = draft ?? createAgent(space, {}, "", "");
-  byId("agent-dialog-title").textContent = agent ? "Modifier l’agent" : "Nouvel agent";
+function editAgent(team, agent, draft = agent) {
+  editedAgent = { teamId: team.id, agentId: agent?.id };
+  const values = draft ?? createAgent(team, {}, "", "");
+  byId("agent-dialog-title").textContent = `${agent ? "Modifier l’agent" : "Nouvel agent"} · ${team.name}`;
   for (const field of ["name", "description", "provider", "instructions"]) agentForm[field].value = values[field];
-  agentForm.color.value = agent ? values.color : agentColors[space.agents.length % agentColors.length];
+  agentForm.color.value = agent ? values.color : createAgent(team, {}, "", "").color;
   agentForm.active.checked = values.active;
   agentModel.set(values.model);
   agentRole.set(values.roleId);
@@ -1140,35 +1184,52 @@ agentForm.provider.onchange = () => {
 };
 byId("agent-preview").ontoggle = () => { byId("agent-preview-view").replaceChildren(markdownView(agentForm.instructions.value)); };
 agentForm.instructions.oninput = () => { if (byId("agent-preview").open) byId("agent-preview").ontoggle(); };
-byId("agent-manage-roles").onclick = () => openConfig("roles");
+byId("agent-manage-roles").onclick = () => {
+  // Rouverte, la configuration passe devant la fiche de l'agent.
+  byId("config-dialog").close();
+  openConfig("roles");
+};
 byId("agent-cancel").onclick = () => byId("agent-dialog").close();
 agentForm.onsubmit = (event) => {
   event.preventDefault();
-  const { space, agent } = editedAgent;
+  const { teamId, agentId } = editedAgent;
   const values = {
     name: agentForm.name.value.trim(), description: agentForm.description.value.trim(), provider: agentForm.provider.value, model: agentModel.value ?? "", roleId: agentRole.value,
     instructions: agentForm.instructions.value.trim(), color: agentForm.color.value, active: agentForm.active.checked,
   };
-  const problem = agentProblem(config, space, values, agent?.id);
+  const team = teamById(teamId);
+  const problem = team ? agentProblem(config, team, values, agentId) : "Cette équipe n’existe plus.";
   if (problem) { agentError(problem); return; }
   const now = new Date().toISOString();
-  const saved = saveAgents(space, agent ? space.agents.map((item) => item.id === agent.id ? { ...item, ...values, updatedAt: now } : item)
-    : [...space.agents, createAgent(space, values, now, newId())]);
+  const saved = changeTeam(teamId, now, (next) => {
+    if (agentId) Object.assign(next.agents.find(({ id }) => id === agentId), values, { updatedAt: now });
+    else next.agents.push(createAgent(next, values, now, newId()));
+  });
   if (!saved) { agentError("Enregistrement impossible : le stockage local est indisponible ou plein."); return; }
   byId("agent-dialog").close();
-  refreshAgents();
+  openTeam(teamId);
 };
 byId("config-dialog").addEventListener("close", () => {
   if (byId("agent-dialog").open) { agentRole.set(config?.roles.some(({ id }) => id === agentRole.value) ? agentRole.value : undefined); agentModel.set(agentModel.value); showAgentRole(); }
-  else if (activeSpace) refreshAgents(); else showTeam();
+  else refreshAgents();
 });
 byId("edit-permissions").onclick = () => { const space = currentSpace(); if (!space) return; openSpace(space, "permissions"); document.querySelector(".permissions-section")?.scrollIntoView({ block: "start" }); };
-byId("manage-agents").onclick = () => { const space = currentSpace(); if (space) openSpace(space, "agents"); };
+byId("manage-agents").onclick = () => { const space = currentSpace(); if (space) openSpace(space, "teams"); };
 addressee.onchange = () => {
-  if (!activeThread) return;
-  if (addressee.value) activeThread.targetAgentId = addressee.value; else delete activeThread.targetAgentId;
-  touchConversation();
+  if (addressee.value) choice().targetAgentId = addressee.value; else delete choice().targetAgentId;
+  if (activeThread) touchConversation();
 };
+/** Ajoute une équipe du projet à la conversation. Les participants déjà choisis ne changent pas. */
+const teamPicker = createPicker(byId("team-picker"), "Ajouter une équipe", () => {
+  const selected = selectedTeams(library, currentSpace(), choice());
+  return teamOptions(teamsOf(library, currentSpace()).filter((team) => !selected.includes(team)));
+}, (id) => {
+  chooseTeam(library, currentSpace(), choice(), id, true);
+  if (activeThread) touchConversation();
+  teamPicker.set(undefined);
+  showTeam(); syncControls();
+});
+teamPicker.set(undefined);
 
 async function addReferences(space, files) {
   const refused = [];
@@ -1260,6 +1321,10 @@ function createPicker(host, label, getOptions, onChange) {
   };
 }
 
+function teamOptions(teams) {
+  return [...teams].sort((a, b) => a.name.localeCompare(b.name, "fr"))
+    .map((team) => ({ value: team.id, label: team.name, hint: `${team.category} · ${agentCount(team)}`, detail: team.mission, search: `${team.category} ${team.description} ${team.mission} ${team.agents.map((agent) => `${agent.name} ${roleName(agent)}`).join(" ")}` }));
+}
 const roleOption = (role) => ({ value: role.id, label: role.name, hint: role.category, detail: role.description, search: `${role.category} ${role.description}` });
 const roleOptions = () => [...config?.roles ?? []].sort((a, b) => a.name.localeCompare(b.name, "fr")).map(roleOption);
 const providerDefault = "Modèle par défaut du fournisseur";
@@ -1276,11 +1341,14 @@ function modelOptions(provider) {
 /** Modifie la configuration globale. Rien ne change si l'enregistrement échoue. */
 function changeConfig(change) {
   const previous = structuredClone(config);
-  const teams = spaces.map((space) => [space, space.agents]);
+  const teams = library?.teams;
   change(config);
-  if (storage && saveConfig(storage, config)) { applySettings(); syncControls(); return true; }
+  // Un rôle ou un modèle remplacé change aussi les équipes.
+  if (storage && (library?.teams === teams || saveLibrary(storage, library))) {
+    if (saveConfig(storage, config)) { applySettings(); syncControls(); return true; }
+  }
   config = previous;
-  for (const [space, agents] of teams) space.agents = agents;
+  if (library?.teams !== teams) { library.teams = teams; saveLibrary(storage, library); }
   configMessage("Enregistrement impossible : le stockage local est indisponible ou plein.");
   return false;
 }
@@ -1304,7 +1372,7 @@ function showConfigTab(tab) {
   for (const button of document.querySelectorAll("[data-config-tab]")) {
     if (button.dataset.configTab === tab) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
   }
-  ({ general: showGeneral, roles: showRoles, models: showModels })[tab]();
+  ({ general: showGeneral, roles: showRoles, models: showModels, teams: showTeams })[tab]();
 }
 
 function configPicker(id, label, getOptions, value, onChange) {
@@ -1328,12 +1396,175 @@ function showGeneral() {
     return label;
   });
   const grid = node("div", undefined, "config-grid"); grid.append(...selects);
-  const agents = node("div", undefined, "config-grid");
-  agents.append(...providers.map((provider) => configPicker(`config-role-${provider}`, `Agent ${provider}`, roleOptions, config.defaults.roleIds[provider],
-    (value) => setDefault(chooseAgentSetting(config.defaults, "roleIds", provider, value))).host));
+  const none = { value: "", label: "Aucune équipe", detail: "Le projet sera créé sans équipe." };
+  const { host } = supportsTeams ? configPicker("config-new-project-team", "Équipe associée", () => [none, ...teamOptions(library.teams)], teamById(library.newProjectTeamId)?.id ?? "",
+    (id) => changeLibrary((next) => { next.newProjectTeamId = id; })) : { host: node("p", restartNotice, "muted") };
   configContent.replaceChildren(
     node("h3", "Limites"), node("p", "Valeurs utilisées quand ni la conversation ni son projet ne les précisent.", "muted"), grid,
-    node("h3", "Équipe d’un nouveau projet"), node("p", "Un nouveau projet reçoit un agent Codex et un agent Claude, avec ces rôles et les modèles par défaut de l’onglet Modèles. Les projets existants ne changent pas.", "muted"), agents);
+    node("h3", "Équipe d’un nouveau projet"), node("p", "Un nouveau projet est associé à cette équipe. Les projets existants ne changent pas.", "muted"), host);
+}
+
+const teamFilter = { query: "", category: "" };
+
+function showTeams() {
+  if (!supportsTeams) { configContent.replaceChildren(node("p", restartNotice)); return; }
+  const search = node("input"); search.type = "search"; search.placeholder = "Rechercher une équipe, un agent, un rôle…"; search.value = teamFilter.query; search.setAttribute("aria-label", "Rechercher une équipe");
+  const categories = [...new Set(library.teams.map((team) => team.category))].sort((a, b) => a.localeCompare(b, "fr"));
+  if (!categories.includes(teamFilter.category)) teamFilter.category = "";
+  const filter = node("select"); filter.setAttribute("aria-label", "Filtrer par catégorie");
+  filter.append(new Option("Toutes les catégories", ""), ...categories.map((category) => new Option(category, category)));
+  filter.value = teamFilter.category;
+  const list = node("div", undefined, "config-list");
+  const refresh = () => {
+    const found = teamOptions(library.teams.filter((team) => !teamFilter.category || team.category === teamFilter.category)).filter(({ label, search: text }) => matchesSearch(teamFilter.query, label, text));
+    list.replaceChildren(...(found.length ? found.map(({ value }) => teamRow(teamById(value))) : [node("p", "Aucune équipe ne correspond.", "muted")]));
+  };
+  search.oninput = () => { teamFilter.query = search.value; refresh(); };
+  filter.onchange = () => { teamFilter.category = filter.value; refresh(); };
+  const tools = node("div", undefined, "config-tools");
+  tools.append(search, filter, textButton("＋ Nouvelle équipe", () => editTeam()));
+  refresh();
+  configContent.replaceChildren(tools, list);
+}
+
+function teamRow(team) {
+  const { projects } = teamUsage(library, spaces, conversations, team.id);
+  const row = configRow(team.name, team.category, team.mission,
+    named(textButton("Ouvrir", () => teamSheet(team.id)), `Ouvrir l’équipe ${team.name}`),
+    named(textButton("Dupliquer", () => duplicateTeam(team)), `Dupliquer l’équipe ${team.name}`),
+    named(textButton("Supprimer", () => deleteTeam(team), "danger"), `Supprimer l’équipe ${team.name}`));
+  row.firstElementChild.firstElementChild.prepend(spaceIcon(team));
+  row.firstElementChild.append(node("p", `${agentCount(team)} · ${projects.length ? `Projets : ${projects.map(({ name }) => name).join(", ")}` : "Aucun projet"}`, "muted"));
+  return row;
+}
+
+function openTeam(id) { openConfig("teams"); teamSheet(id); }
+const duplicateTeam = (team) => editTeam(undefined, copyTeam(library, team, newId));
+
+/** Modifie une équipe de la bibliothèque, avec sa date. */
+function changeTeam(id, now, change) {
+  return changeLibrary((next) => { const team = next.teams.find((item) => item.id === id); change(team); team.updatedAt = now; });
+}
+
+/** Rappelle les projets concernés avant de modifier une équipe partagée. */
+function sharedNotice(team) {
+  const { projects } = teamUsage(library, spaces, conversations, team.id);
+  return projects.length ? [node("p", `Équipe utilisée par ${projects.length} projet(s) : ${spaceNames(projects)}. Une modification vaut pour leurs prochaines exécutions ; l’exécution en cours et l’historique ne changent pas. Pour une variante, dupliquez l’équipe et associez la copie.`, "shared-notice")] : [];
+}
+
+/** Fiche d'une équipe : sa mission, ses projets et ses agents. */
+function teamSheet(id) {
+  const team = teamById(id);
+  if (!team) { showConfigTab("teams"); return; }
+  configMessage();
+  const heading = node("div", undefined, "team-title");
+  const words = node("div"); words.append(node("h3", team.name), node("p", [team.category, team.description].filter(Boolean).join(" · "), "muted"));
+  heading.append(spaceIcon(team), words);
+  const actions = node("div", undefined, "config-actions");
+  actions.append(textButton("← Toutes les équipes", () => showConfigTab("teams")), textButton("Modifier", () => editTeam(team)), textButton("Dupliquer", () => duplicateTeam(team)), textButton("Supprimer", () => deleteTeam(team), "danger"));
+  const agents = node("div", undefined, "config-list");
+  const edit = (change) => { if (changeTeam(id, new Date().toISOString(), change)) teamSheet(id); };
+  agents.append(...team.agents.map((agent) => {
+    const row = configRow(agent.name, agent.active ? "Actif" : "Inactif", `${agent.provider} · ${roleName(agent)} · ${modelLabel(agent.provider, agent.model)}`,
+      named(textButton("Modifier", () => editAgent(team, agent)), `Modifier l’agent ${agent.name}`),
+      named(textButton("Dupliquer", () => editAgent(team, undefined, { ...agent, name: agentCopyName(team, agent.name) })), `Dupliquer l’agent ${agent.name}`),
+      named(textButton(agent.active ? "Désactiver" : "Activer", () => edit((next) => { const item = next.agents.find((other) => other.id === agent.id); item.active = !agent.active; item.updatedAt = new Date().toISOString(); })), `${agent.active ? "Désactiver" : "Activer"} l’agent ${agent.name}`),
+      named(textButton("Supprimer", () => {
+        const { projects } = teamUsage(library, spaces, conversations, id);
+        if (!window.confirm(`Supprimer l’agent « ${agent.name} » de l’équipe « ${team.name} » ?${projects.length ? ` Projets concernés : ${spaceNames(projects)}.` : ""} Les conversations et ses productions passées sont conservées.`)) return;
+        edit((next) => { next.agents = next.agents.filter((other) => other.id !== agent.id); });
+      }, "danger"), `Supprimer l’agent ${agent.name}`));
+    row.classList.toggle("inactive", !agent.active);
+    row.firstElementChild.firstElementChild.prepend(agentDot(agent));
+    if (agent.description) row.firstElementChild.append(node("p", agent.description, "muted"));
+    return row;
+  }));
+  const agentHeading = node("div", undefined, "home-heading");
+  agentHeading.append(node("h3", `Agents · ${team.agents.length}`), textButton("＋ Nouvel agent", () => editAgent(team)));
+  configContent.replaceChildren(actions, heading, ...sharedNotice(team),
+    node("h3", "Mission collective"), node("p", team.mission),
+    ...(team.instructions ? [node("h3", "Instructions complémentaires"), markdownView(team.instructions)] : []),
+    agentHeading, team.agents.length ? agents : node("p", "Aucun agent. Ajoutez-en un pour confier du travail à cette équipe.", "muted"),
+    node("p", `L’accès aux modèles avec votre abonnement n’est pas vérifié. Si un seul fournisseur est installé, il prend le travail de tous les agents. Créée le ${new Date(team.createdAt).toLocaleString()} · Modifiée le ${new Date(team.updatedAt).toLocaleString()} · Identifiant : ${team.id}`, "muted"));
+}
+
+const teamIcons = ["🤝", "💻", "💡", "🚀", "📊", "🎨", "🧪", "🎓", "🔧", "📚", "🛒", "🏠", "📁"];
+function editTeam(team, draft = team, projectIds = team ? spaces.filter((space) => space.teamIds?.includes(team.id)).map(({ id }) => id) : []) {
+  if (!supportsTeams) return;
+  configMessage();
+  const values = draft ?? createTeam({}, "", "");
+  const form = node("form"); form.noValidate = true; // teamProblem contrôle les champs.
+  const icon = node("select"); icon.name = "icon"; icon.append(...[...new Set([values.icon, ...teamIcons])].map((item) => new Option(item, item))); icon.value = values.icon;
+  const color = node("input"); color.type = "color"; color.name = "color"; color.value = values.color;
+  const categories = node("datalist"); categories.id = "team-categories";
+  categories.append(...[...new Set(library.teams.map((item) => item.category))].map((category) => new Option(category)));
+  const labelled = (text, control) => { const label = node("label", text); label.append(control); return label; };
+  const name = configField("Nom", "name", values.name, { max: teamLimits.name }); name.className = "grow";
+  const first = node("div", undefined, "dialog-row"); first.append(labelled("Icône", icon), labelled("Couleur", color), name);
+  const instructions = configField("Instructions complémentaires (Markdown, facultatives)", "instructions", values.instructions, { rows: 6, max: teamLimits.instructions });
+  const preview = node("details"); const view = node("div"); preview.append(node("summary", "Aperçu"), view);
+  const showPreview = () => { if (preview.open) view.replaceChildren(markdownView(instructions.lastElementChild.value)); };
+  preview.ontoggle = showPreview; instructions.lastElementChild.oninput = showPreview;
+  const projects = node("fieldset", undefined, "team-projects"); projects.append(node("legend", "Projets associés"));
+  const choices = spaces.filter((space) => !space.archived);
+  projects.append(...choices.map((space) => {
+    const box = node("input"); box.type = "checkbox"; box.value = space.id; box.checked = projectIds.includes(space.id);
+    const label = node("label", undefined, "check"); label.append(box, `${space.icon ?? ""} ${space.name}`);
+    return label;
+  }));
+  if (!choices.length) projects.append(node("p", "Aucun projet pour l’instant.", "muted"));
+  form.append(node("h3", team ? "Modifier l’équipe" : "Nouvelle équipe"), ...(team ? sharedNotice(team) : []), first,
+    configField("Catégorie", "category", values.category, { max: teamLimits.category, list: categories.id }), categories,
+    configField("Description (facultative)", "description", values.description, { max: teamLimits.description }),
+    configField("Mission collective", "mission", values.mission, { rows: 3, max: teamLimits.mission }), instructions, preview,
+    node("small", "Transmises à tous les agents de l’équipe, dans chacun de ses projets : n’y mettez rien de propre ou de confidentiel à un projet. Elles ne donnent aucun droit."),
+    projects, node("small", "L’association n’accorde aucune permission sur les fichiers du projet."),
+    ...(team ? [] : [node("small", draft?.agents?.length ? `${draft.agents.length} agent(s) seront copiés.` : "Vous ajouterez les agents juste après l’enregistrement.")]),
+    formActions(textButton("Annuler", () => team ? teamSheet(team.id) : showConfigTab("teams")), submitButton("Enregistrer")));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const next = Object.fromEntries([...new FormData(form)].map(([key, value]) => [key, value.replace(/\r\n/g, "\n").trim()]));
+    const problem = teamProblem(library, next, team?.id);
+    if (problem) { configMessage(problem); byId("config-message").scrollIntoView({ block: "nearest" }); return; }
+    const now = new Date().toISOString();
+    const id = team?.id ?? newId();
+    const saved = team ? changeTeam(id, now, (item) => Object.assign(item, next)) : changeLibrary((items) => items.teams.push(createTeam({ ...next, agents: draft?.agents ?? [] }, now, id)));
+    if (!saved) return;
+    const chosen = new Set([...projects.querySelectorAll("input:checked")].map((box) => box.value));
+    const moved = choices.filter((space) => chosen.has(space.id) !== Boolean(space.teamIds?.includes(id)));
+    const associated = !moved.length || changeSpaces(() => { for (const space of moved) (chosen.has(space.id) ? associateTeam : dissociateTeam)(space, id); });
+    refreshAgents();
+    teamSheet(id);
+    if (!associated) configMessage("L’équipe est enregistrée, mais ses projets n’ont pas pu être modifiés : le stockage local est plein.");
+  };
+  configContent.replaceChildren(form);
+  form.elements.name.focus();
+}
+
+/** La suppression ne retire que l'équipe : projets, conversations, fichiers et historique restent. */
+function deleteTeam(team) {
+  configMessage();
+  const { projects, defaults, newProjects, conversations: threads } = teamUsage(library, spaces, conversations, team.id);
+  const effects = [
+    projects.length ? `Projets qui l’utilisent : ${spaceNames(projects)}.` : "Aucun projet ne l’utilise.",
+    ...defaults.map((space) => { const next = teamsOf(library, space).find(({ id }) => id !== team.id); return `Équipe par défaut de « ${space.name} » : ${next ? `les nouvelles conversations utiliseront « ${next.name} »` : "ses nouvelles conversations n’auront plus d’équipe tant que vous n’en associez pas une autre"}.`; }),
+    ...(newProjects ? ["Équipe des nouveaux projets : ils seront créés sans équipe tant que vous n’en choisissez pas une autre dans Général."] : []),
+    ...(threads.length ? [`${threads.length} conversation(s) l’utilisent : elles continueront sans elle, et celles qui n’ont qu’elle devront en choisir une autre.`] : []),
+    "Les projets, les conversations, les fichiers, les productions des agents et l’historique des exécutions sont conservés.",
+  ];
+  const list = node("ul"); list.append(...effects.map((text) => node("li", text)));
+  const form = node("form");
+  const confirm = node("button", "Supprimer définitivement", "danger"); confirm.type = "submit";
+  form.append(node("h3", `Supprimer l’équipe « ${team.name} » ?`), list, formActions(confirm, textButton("Annuler", () => teamSheet(team.id))));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const removed = changeLibrary((next) => { next.teams = next.teams.filter(({ id }) => id !== team.id); if (newProjects) next.newProjectTeamId = ""; });
+    if (!removed) return;
+    if (projects.length) changeSpaces(() => { for (const space of projects) dissociateTeam(space, team.id); });
+    refreshAgents();
+    showConfigTab("teams");
+  };
+  configContent.replaceChildren(form);
 }
 
 function showRoles() {
@@ -1465,21 +1696,20 @@ function usageText({ defaults, agents }) {
   const names = (items, name) => items.slice(0, 5).map(name).join(", ") + (items.length > 5 ? "…" : "");
   return [
     defaults && "réglage par défaut d’Orcheflow",
-    agents.length && `${agents.length} agent(s) : ${names(agents, ({ agent, space }) => `${agent.name} (${space.name})`)}`,
+    agents.length && `${agents.length} agent(s) : ${names(agents, ({ agent, team }) => `${agent.name} (${team.name})`)}`,
   ].filter(Boolean).join(" ; ");
 }
 
 function deleteRole(role) {
   configMessage();
   if (config.roles.length === 1) { configMessage("La bibliothèque doit garder au moins un rôle."); return; }
-  const usage = usageText(usageOf(config, spaces, "roleIds", role.id));
+  const usage = usageText(usageOf(config, library ?? { teams: [] }, "roleIds", role.id));
   const remove = (replacement) => {
     const saved = changeConfig((next) => {
-      if (replacement) replaceUsage(next, spaces, "roleIds", role.id, replacement);
+      if (replacement) replaceUsage(next, library ?? { teams: [] }, "roleIds", role.id, replacement);
       next.roles = next.roles.filter((item) => item.id !== role.id);
     });
     if (!saved) return;
-    if (replacement) { saveSpacesNow(); applySettings(); syncControls(); }
     showConfigTab("roles");
   };
   if (!usage) {
@@ -1553,10 +1783,9 @@ function editModel(provider, model) {
     const saved = changeConfig((next) => {
       if (!model) { next.models[provider].push(values); return; }
       Object.assign(next.models[provider].find((item) => item.id === previousId), values);
-      if (id !== previousId) replaceUsage(next, spaces, "models", previousId, id, provider);
+      if (id !== previousId) replaceUsage(next, library ?? { teams: [] }, "models", previousId, id, provider);
     });
     if (!saved) return;
-    if (model && id !== previousId) { saveSpacesNow(); applySettings(); syncControls(); }
     showConfigTab("models");
   };
   configContent.replaceChildren(form);
@@ -1564,14 +1793,13 @@ function editModel(provider, model) {
 }
 
 function removeModel(provider, model) {
-  const usage = usageText(usageOf(config, spaces, "models", model.id, provider));
+  const usage = usageText(usageOf(config, library ?? { teams: [] }, "models", model.id, provider));
   if (!window.confirm(`Retirer « ${model.label} » de la liste locale ? Rien ne change chez le fournisseur.${usage ? ` Ce modèle est utilisé (${usage}) : ces réglages reviendront au modèle hérité ou à celui du fournisseur.` : ""}`)) return;
   const saved = changeConfig((next) => {
-    replaceUsage(next, spaces, "models", model.id, undefined, provider);
+    replaceUsage(next, library ?? { teams: [] }, "models", model.id, undefined, provider);
     next.models[provider] = next.models[provider].filter((item) => item.id !== model.id);
   });
   if (!saved) return;
-  saveSpacesNow(); applySettings(); syncControls();
   showConfigTab("models");
 }
 
@@ -1582,13 +1810,17 @@ async function importCodexModels() {
   return added;
 }
 
-/** Configuration réellement transmise pendant une exécution, figée au moment de l'appel. */
+/** Équipes et configuration réellement utilisées pendant une exécution, figées à ce moment. */
 function agentsBlock(turn) {
   const block = node("details", undefined, "agents-used");
-  block.append(node("summary", `Agents : ${Object.entries(turn.agents).map(([provider, agent]) => [agent.name ?? provider, agent.role, agent.usedModels[0] ?? agent.requestedModel].filter(Boolean).join(" · ")).join(" — ")}`));
+  block.append(node("summary", `Agents : ${Object.entries(turn.agents).map(([provider, agent]) => [agent.name ?? provider, agent.team, agent.role, agent.usedModels[0] ?? agent.requestedModel].filter(Boolean).join(" · ")).join(" — ")}`));
+  for (const team of turn.teams ?? []) {
+    block.append(node("strong", `Équipe ${team.name}`), node("p", team.mission), node("p", `Participants : ${team.agents.map((agent) => `${agent.name} (${agent.role}, ${agent.provider})`).join(", ")}.`));
+    if (team.instructions) block.append(node("p", "Instructions de l’équipe :"), node("pre", team.instructions));
+  }
   for (const [key, agent] of Object.entries(turn.agents)) {
     const provider = agent.provider ?? key;
-    block.append(node("strong", `${agent.name ? `${agent.name} · ` : ""}${provider === "Codex" ? "OpenAI — Codex" : "Anthropic — Claude"}${agent.role ? ` · ${agent.role}` : ""}`),
+    block.append(node("strong", `${agent.name ? `${agent.name} · ` : ""}${agent.team ? `${agent.team} · ` : ""}${provider === "Codex" ? "OpenAI — Codex" : "Anthropic — Claude"}${agent.role ? ` · ${agent.role}` : ""}`),
       node("p", `Modèle demandé : ${agent.requestedModel || providerDefault}. Modèle utilisé : ${agent.usedModels.join(", ") || "non communiqué par la CLI"}.`));
     if (agent.instructions) block.append(node("pre", agent.instructions));
     if (agent.extraInstructions) block.append(node("p", "Instructions complémentaires :"), node("pre", agent.extraInstructions));
@@ -1706,8 +1938,8 @@ function moveConversation(thread, space) {
     thread.project = { ...space.folder, path: "" };
     thread.workspaceMissing = Boolean(space.folderMissing);
   } else delete thread.spaceId;
-  // Les participants appartenaient à l'équipe de l'ancien projet.
-  delete thread.agentIds; delete thread.targetAgentId;
+  // Les équipes et les participants étaient ceux de l'ancien projet.
+  delete thread.teamIds; delete thread.agentIds; delete thread.targetAgentId;
   saveConversationsNow();
 }
 
@@ -1726,8 +1958,8 @@ spaceForm.onsubmit = (event) => {
   const previous = { ...space };
   Object.assign(space, values, { updatedAt: now });
   if (!editedSpace) {
-    // Un nouveau projet est utilisable tout de suite. Ses deux premiers agents se modifient ou se suppriment.
-    if (supportsTeams && config) space.agents = defaultTeam(config, space, now, newId);
+    // Un nouveau projet est utilisable tout de suite. Sans bibliothèque, la migration lui donnera une équipe.
+    if (supportsTeams) giveFirstTeam(space);
     spaces.push(space);
   }
   if (!saveSpacesNow()) {
@@ -1961,10 +2193,12 @@ async function submit(event, resumed) {
   if (activeRequest || pickingProject || !currentFolder() || !request) return;
   if (!activeThread) {
     // Depuis l'accueil d'un projet, l'envoi crée la conversation.
-    const draft = { text: input.value, target: addressee.value };
+    const draft = { text: input.value, choice: homeChoice };
     startConversation(activeSpace.folder, activeSpace);
     input.value = draft.text;
-    if (draft.target) { activeThread.targetAgentId = draft.target; showTeam(); }
+    Object.assign(activeThread, draft.choice);
+    homeChoice = {};
+    showTeam();
     syncControls();
   }
   let space = spaceOf(activeThread);
@@ -1982,8 +2216,10 @@ async function submit(event, resumed) {
     void syncPermissions(space);
     showTeam();
   }
-  const members = participantsOf(space, activeThread);
-  if (!members.length) { setNotice("Aucun agent ne participe à cette conversation. Activez ou cochez au moins un agent."); return; }
+  const members = participantsOf(library, space, activeThread);
+  if (!members.length) { setNotice("Aucun agent ne participe à cette conversation. Choisissez une équipe, puis cochez au moins un agent actif."); return; }
+  // Dès sa première demande, la conversation garde ses équipes, même si le projet en change par défaut.
+  activeThread.teamIds ??= selectedTeams(library, space, activeThread).map(({ id }) => id);
   const target = members.find(({ id }) => id === activeThread.targetAgentId);
   const permissions = permissionsFor(space, activeThread.project.root);
   const history = transmittedTurns(activeThread).flatMap((item) => [
@@ -1997,7 +2233,8 @@ async function submit(event, resumed) {
   turn.consoleEntries = [];
   turn.spaceId = space.id;
   turn.team = { canWrite: permissions.write, ...(resumed ? { requestKind: resumed.team.requestKind, changedFiles: resumePayload(resumed).changedFiles, ...(resumed.team.proposalId ? { proposalId: resumed.team.proposalId } : {}) } : {}), items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
-  if (target) turn.target = target.name;
+  turn.teams = teamSnapshot(config, members);
+  if (target) turn.target = [target.name, ...(turn.teams.length > 1 ? [target.team.name] : [])].join(" · ");
   if (resumed) turn.resumed = true;
   if (resumed?.sessionId) turn.sessionId = resumed.sessionId;
   turn.state = "running";
@@ -2006,7 +2243,7 @@ async function submit(event, resumed) {
   if (activeThread.turns.length === 1) activeThread.title = titleFromMessage(turn.message);
   const data = {
     projectId: activeThread.project.id, workspacePath: activeThread.project.path ?? "", message: turn.message, history, mode: turn.mode,
-    maxCalls: turn.maxCalls, maxCycles: turn.maxCycles, permissions, agents: teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}),
+    maxCalls: turn.maxCalls, maxCycles: turn.maxCycles, permissions, ...teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}),
     ...(resumed?.team.items?.length ? { resume: resumePayload(resumed) } : {}), ...(supportsSessions && resumed && sessionIdOf(resumed) ? { sessionId: sessionIdOf(resumed) } : {}),
     space: spacePayload(space),
   };
@@ -2032,7 +2269,7 @@ async function submit(event, resumed) {
     if (record.type.startsWith("team.")) receiveTeam(record, turn);
     if (record.type === "agent.call") {
       turn.agents ??= {};
-      turn.agents[record.agent?.id ?? record.provider] = { ...(record.agent ? { name: record.agent.name, extraInstructions: record.agent.instructions } : {}), provider: record.provider, role: record.role?.name, instructions: record.role?.instructions, requestedModel: record.model, usedModels: [] };
+      turn.agents[record.agent?.id ?? record.provider] = { ...(record.agent ? { name: record.agent.name, team: record.agent.team, extraInstructions: record.agent.instructions } : {}), provider: record.provider, role: record.role?.name, instructions: record.role?.instructions, requestedModel: record.model, usedModels: [] };
       logAgent(record.provider, `${record.agent ? `${record.agent.name} · ` : ""}${record.role ? `Rôle : ${record.role.name} · ` : ""}Modèle demandé : ${record.model || providerDefault}`, "info", turn);
     }
     if (record.type === "agent.model") {
@@ -2290,8 +2527,15 @@ try {
   }
   supportsPermissions = server.supportsPermissions === true;
   supportsSessions = server.supportsSessions === true;
-  supportsTeams = server.supportsTeams === true && Boolean(config);
-  if (supportsTeams && migrateTeams(config, spaces, new Date().toISOString(), newId)) saveSpacesNow();
+  supportsTeams = server.supportsTeams === true && Array.isArray(server.defaultTeams) && Boolean(config);
+  if (supportsTeams) {
+    const now = new Date().toISOString();
+    library = (storage && loadLibrary(storage)) ?? createLibrary();
+    const received = refreshDefaultTeams(library, server.defaultTeams, config, now, newId);
+    const migrated = migrateTeams(config, library, spaces, conversations, now, newId);
+    // La bibliothèque d'abord : un projet ne désigne jamais une équipe absente. Un échec sera repris au prochain démarrage.
+    if ((received || migrated) && saveLibraryNow() && migrated && saveSpacesNow()) saveConversationsNow();
+  }
   for (const space of spaces) {
     try {
       const folder = await restoreFolder(space.folder.root);

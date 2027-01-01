@@ -212,13 +212,14 @@ export function roleProblem(config, values, id) {
   return twin && `Le rôle « ${twin.name} » existe déjà. Choisissez un autre nom.`;
 }
 
-export function copyName(config, name) {
-  const taken = new Set(config.roles.map((role) => fold(role.name)));
-  const base = name.slice(0, roleLimits.name - 14);
-  let copy = `${base} (copie)`;
-  for (let index = 2; taken.has(fold(copy)); index++) copy = `${base} (copie ${index})`;
-  return copy;
+/** Premier nom libre parmi `items`. `suffix` reçoit le numéro de l'essai. */
+function freeName(items, name, max, suffix) {
+  const taken = new Set(items.map((item) => fold(item.name)));
+  const base = name.slice(0, max - 14);
+  for (let index = 1; ; index++) if (!taken.has(fold(base + suffix(index)))) return base + suffix(index);
 }
+const copySuffix = (index) => index === 1 ? " (copie)" : ` (copie ${index})`;
+export const copyName = (config, name) => freeName(config.roles, name, roleLimits.name, copySuffix);
 
 /** Motif de refus d'un modèle. `pattern` vient du serveur, qui refait ce contrôle avant tout appel. */
 export function modelProblem(config, provider, id, pattern, previousId) {
@@ -262,24 +263,82 @@ export function chooseAgentSetting(settings, field, provider, value) {
   return { ...settings, [field]: next };
 }
 
-/** Une équipe appartient à un projet. Les limites sont celles que le serveur contrôle. */
-export const agentLimits = { count: 20, name: 60, description: 300, instructions: 4_000 };
+/** Les équipes forment une bibliothèque commune : un projet en garde seulement les identifiants. */
+export const TEAM_STORAGE_KEY = "orcheflow.teams.v1";
+/** Le serveur contrôle les mêmes limites. Le nombre d'agents, lui, n'est pas limité. */
+export const teamLimits = { name: 60, category: 60, description: 300, mission: 600, instructions: 4_000 };
+export const agentLimits = { name: 60, description: 300, instructions: 4_000 };
 export const agentColors = ["#93bc8f", "#dfab83", "#8fb4d9", "#d69ac3", "#d8c56f", "#7cc7bb", "#b5a3e0", "#e08c8c"];
 
-export function createAgent(space, values, now, id) {
-  return { id, projectId: space.id, name: "", description: "", provider: "Claude", model: "", instructions: "", active: true,
-    color: agentColors[(space.agents?.length ?? 0) % agentColors.length], ...values, createdAt: now, updatedAt: now };
+export function loadLibrary(storage) {
+  try {
+    const data = JSON.parse(storage.getItem(TEAM_STORAGE_KEY) ?? "null");
+    if (data?.version !== 1 || !Array.isArray(data.library?.teams) || !Array.isArray(data.library.presetIds)) return undefined;
+    data.library.teams = data.library.teams.filter((team) => team && typeof team.id === "string" && typeof team.name === "string" && Array.isArray(team.agents));
+    return data.library;
+  } catch { return undefined; }
+}
+
+export function saveLibrary(storage, library) {
+  try {
+    storage.setItem(TEAM_STORAGE_KEY, JSON.stringify({ version: 1, library }));
+    return true;
+  } catch { return false; }
+}
+
+/** `newProjectTeamId` : équipe associée à un nouveau projet. */
+export const createLibrary = () => ({ teams: [], presetIds: [], newProjectTeamId: "software-engineering" });
+
+export function createTeam(values, now, id) {
+  return { name: "", description: "", mission: "", category: "", icon: "🤝", color: "#8fb4d9", instructions: "", agents: [], ...values, id, createdAt: now, updatedAt: now };
+}
+
+export function createAgent(team, values, now, id) {
+  return { name: "", description: "", provider: "Claude", model: "", instructions: "", active: true,
+    color: agentColors[(team.agents?.length ?? 0) % agentColors.length], ...values, id, createdAt: now, updatedAt: now };
+}
+
+/** Ajoute les équipes prédéfinies jamais reçues. Une équipe supprimée ou modifiée n'est ni recréée ni écrasée. */
+export function refreshDefaultTeams(library, defaultTeams, config, now, newId) {
+  let changed = false;
+  for (const { agents, ...preset } of defaultTeams) {
+    if (library.presetIds.includes(preset.id)) continue;
+    library.presetIds.push(preset.id);
+    changed = true;
+    if (library.teams.some((team) => team.id === preset.id || fold(team.name) === fold(preset.name))) continue;
+    const team = createTeam(preset, now, preset.id);
+    for (const { roleId, provider } of agents) {
+      // Un rôle que l'utilisateur a supprimé n'est pas remis dans sa bibliothèque.
+      const role = config.roles.find(({ id }) => id === roleId);
+      if (role) team.agents.push(createAgent(team, { name: role.name.slice(0, agentLimits.name), provider, model: config.defaults.models[provider] ?? "", roleId }, now, newId()));
+    }
+    library.teams.push(team);
+  }
+  return changed;
+}
+
+/** Motif de refus d'une équipe, ou undefined si elle convient. */
+export function teamProblem(library, values, id) {
+  for (const [field, label] of [["name", "un nom"], ["category", "une catégorie"], ["mission", "une mission collective"]]) if (!values[field]?.trim()) return `Indiquez ${label}.`;
+  for (const [field, label] of [["name", "Le nom"], ["category", "La catégorie"], ["description", "La description"], ["mission", "La mission"], ["instructions", "Les instructions complémentaires"]]) {
+    if ((values[field] ?? "").length > teamLimits[field]) return `${label} dépasse ${teamLimits[field]} caractères.`;
+  }
+  const twin = library.teams.find((team) => team.id !== id && fold(team.name) === fold(values.name));
+  return twin && `L’équipe « ${twin.name} » existe déjà. Choisissez un autre nom.`;
+}
+
+/** Copie indépendante : ses agents ont leurs propres identifiants, pour participer à côté des originaux. */
+export function copyTeam(library, team, newId) {
+  return { ...structuredClone(team), name: freeName(library.teams, team.name, teamLimits.name, copySuffix), agents: team.agents.map((agent) => ({ ...agent, id: newId() })) };
 }
 
 /** Motif de refus d'un agent, ou undefined s'il convient. */
-export function agentProblem(config, space, values, id) {
-  const agents = space.agents ?? [];
-  if (!id && agents.length >= agentLimits.count) return `Un projet accepte ${agentLimits.count} agents au plus.`;
+export function agentProblem(config, team, values, id) {
   if (!values.name?.trim()) return "Donnez un nom à l’agent.";
   for (const [field, label] of [["name", "Le nom"], ["description", "La description"], ["instructions", "Les instructions complémentaires"]]) {
     if ((values[field] ?? "").length > agentLimits[field]) return `${label} dépasse ${agentLimits[field]} caractères.`;
   }
-  if (agents.some((agent) => agent.id !== id && fold(agent.name) === fold(values.name))) return `Un agent « ${values.name.trim()} » existe déjà dans ce projet.`;
+  if (team.agents.some((agent) => agent.id !== id && fold(agent.name) === fold(values.name))) return `Un agent « ${values.name.trim()} » existe déjà dans cette équipe.`;
   if (!providers.includes(values.provider)) return "Choisissez un fournisseur.";
   if (!compatibleModel(config, values.provider, values.model)) return "Ce modèle n’est pas proposé par ce fournisseur. Choisissez-en un autre.";
   if (!config.roles.some((role) => role.id === values.roleId)) return "Choisissez un rôle.";
@@ -289,56 +348,110 @@ export function agentProblem(config, space, values, id) {
 /** Une chaîne vide désigne le modèle par défaut du fournisseur, toujours compatible. */
 export const compatibleModel = (config, provider, model) => model === "" || Boolean(config.models[provider]?.some(({ id }) => id === model));
 
-export function agentCopyName(space, name) {
-  const taken = new Set(space.agents.map((agent) => fold(agent.name)));
-  const base = name.slice(0, agentLimits.name - 14);
-  let copy = `${base} (copie)`;
-  for (let index = 2; taken.has(fold(copy)); index++) copy = `${base} (copie ${index})`;
-  return copy;
-}
+export const agentCopyName = (team, name) => freeName(team.agents, name, agentLimits.name, copySuffix);
 
-/** Les deux agents que toute exécution utilisait jusqu'ici, avec les rôles et modèles du projet. */
-export function defaultTeam(config, space, now, newId) {
+/** Agents d'un projet antérieur aux équipes : un par fournisseur, avec les rôles et modèles du projet. */
+function legacyAgents(config, space, now, newId) {
   return providers.map((provider, index) => {
     const { role, model } = resolveAgent(config, space.settings, undefined, provider);
-    return createAgent(space, { name: provider, provider, roleId: role.id, model, color: agentColors[index] }, now, newId());
+    return createAgent({}, { name: provider, provider, roleId: role.id, model, color: agentColors[index] }, now, newId());
   });
 }
 
-/** Donne une équipe aux projets qui n'en ont pas encore. Un mode enregistré par une ancienne version est ignoré. */
-export function migrateTeams(config, spaces, now, newId) {
+/**
+ * Range les agents de chaque ancien projet dans une équipe de la bibliothèque, associée à ce projet.
+ * L'identifiant vient du projet : un démarrage interrompu puis repris ne crée pas de double.
+ * `space.agents` reste en place, sans plus être lu.
+ */
+export function migrateTeams(config, library, spaces, conversations, now, newId) {
   let changed = false;
   for (const space of spaces) {
-    if (Array.isArray(space.agents)) continue;
-    space.agents = defaultTeam(config, space, now, newId);
+    if (Array.isArray(space.teamIds)) continue;
+    const agents = Array.isArray(space.agents) ? space.agents : legacyAgents(config, space, now, newId);
+    const id = `projet-${space.id}`;
+    if (agents.length && !library.teams.some((team) => team.id === id)) {
+      const taken = library.teams.some((team) => fold(team.name) === fold(space.name.slice(0, teamLimits.name)));
+      library.teams.push(createTeam({
+        name: taken ? freeName(library.teams, space.name, teamLimits.name, (index) => ` (${index + 1})`) : space.name.slice(0, teamLimits.name),
+        description: "Équipe reprise d’un projet existant.", mission: "Traiter les demandes du projet et produire les livrables attendus.", category: "Projets",
+        ...(space.icon ? { icon: space.icon } : {}), ...(space.color ? { color: space.color } : {}),
+        agents: agents.map(({ projectId: _, ...agent }) => agent),
+      }, now, id));
+    }
+    space.teamIds = agents.length ? [id] : [];
+    if (agents.length) space.defaultTeamId = id;
+    // Une conversation commencée garde son équipe si le projet en change ensuite.
+    for (const thread of conversations) if (thread.spaceId === space.id && thread.turns.length) thread.teamIds ??= [...space.teamIds];
     changed = true;
   }
   return changed;
 }
 
-/** Agents actifs du projet, limités au choix de la conversation s'il existe. */
-export function participantsOf(space, thread) {
-  return (space?.agents ?? []).filter((agent) => agent.active && (!thread?.agentIds || thread.agentIds.includes(agent.id)));
+/** Équipes associées au projet. Une équipe supprimée de la bibliothèque disparaît d'elle-même. */
+export const teamsOf = (library, space) => (space?.teamIds ?? []).flatMap((id) => library?.teams.find((team) => team.id === id) ?? []);
+export function defaultTeamOf(library, space) {
+  const teams = teamsOf(library, space);
+  return teams.find(({ id }) => id === space.defaultTeamId) ?? teams[0];
 }
 
-/** Revenir à toute l'équipe efface le choix : les agents ajoutés ensuite participeront aussi. */
-export function chooseParticipant(space, thread, agentId, participates) {
-  const active = space.agents.filter((agent) => agent.active).map(({ id }) => id);
-  const chosen = new Set(thread.agentIds ?? active);
+/** L'association est une référence : l'équipe n'est pas copiée et n'apporte aucune permission. */
+export function associateTeam(space, teamId) {
+  space.teamIds = [...new Set([...space.teamIds ?? [], teamId])];
+  space.defaultTeamId ??= teamId;
+}
+export function dissociateTeam(space, teamId) {
+  space.teamIds = (space.teamIds ?? []).filter((id) => id !== teamId);
+  if (space.defaultTeamId === teamId) space.defaultTeamId = space.teamIds[0];
+}
+
+/** Équipes de la conversation : celles qu'elle a choisies parmi les équipes du projet, sinon l'équipe par défaut. */
+export function selectedTeams(library, space, thread) {
+  if (thread?.teamIds) return teamsOf(library, space).filter(({ id }) => thread.teamIds.includes(id));
+  const team = defaultTeamOf(library, space);
+  return team ? [team] : [];
+}
+
+/** Agents actifs des équipes choisies, limités au choix de la conversation s'il existe. Chacun porte son équipe. */
+export function participantsOf(library, space, thread) {
+  return selectedTeams(library, space, thread).flatMap((team) => team.agents.filter((agent) => agent.active && (!thread?.agentIds || thread.agentIds.includes(agent.id)))
+    .map((agent) => ({ ...agent, team })));
+}
+
+/** Revenir à tous les agents efface le choix : ceux qui seront ajoutés ensuite participeront aussi. */
+function setParticipants(library, space, thread, chosen) {
+  const active = participantsOf(library, space, { teamIds: thread.teamIds }).map(({ id }) => id);
+  if (active.every((id) => chosen.has(id))) delete thread.agentIds; else thread.agentIds = active.filter((id) => chosen.has(id));
+  if (!participantsOf(library, space, thread).some(({ id }) => id === thread.targetAgentId)) delete thread.targetAgentId;
+}
+export function chooseParticipant(library, space, thread, agentId, participates) {
+  const chosen = new Set(participantsOf(library, space, thread).map(({ id }) => id));
   if (participates) chosen.add(agentId); else chosen.delete(agentId);
-  if (active.every((id) => chosen.has(id))) delete thread.agentIds; else thread.agentIds = [...chosen];
-  if (!participantsOf(space, thread).some(({ id }) => id === thread.targetAgentId)) delete thread.targetAgentId;
+  setParticipants(library, space, thread, chosen);
+}
+/** Une équipe ajoutée participe tout entière ; le choix fait dans les autres ne change pas. */
+export function chooseTeam(library, space, thread, teamId, participates) {
+  const chosen = new Set(participantsOf(library, space, thread).map(({ id }) => id));
+  const others = selectedTeams(library, space, thread).map(({ id }) => id).filter((id) => id !== teamId);
+  thread.teamIds = participates ? [...others, teamId] : others;
+  if (participates) for (const { id } of library.teams.find((team) => team.id === teamId)?.agents ?? []) chosen.add(id);
+  setParticipants(library, space, thread, chosen);
 }
 
-/** Les tours passés gardent leur propre copie de l'agent. */
-export function removeAgent(space, conversations, agentId) {
-  space.agents = space.agents.filter(({ id }) => id !== agentId);
-  for (const thread of conversations) {
-    if (thread.spaceId !== space.id) continue;
-    // Une liste vide reste vide : retirer un agent n'en fait pas participer d'autres.
-    if (thread.agentIds) thread.agentIds = thread.agentIds.filter((id) => id !== agentId);
-    if (thread.targetAgentId === agentId) delete thread.targetAgentId;
-  }
+/** Ce que la modification ou la suppression d'une équipe concerne. */
+export function teamUsage(library, spaces, conversations, teamId) {
+  const projects = spaces.filter((space) => space.teamIds?.includes(teamId));
+  return {
+    projects, defaults: projects.filter((space) => defaultTeamOf(library, space)?.id === teamId), newProjects: library.newProjectTeamId === teamId,
+    conversations: conversations.filter((thread) => projects.some((space) => space.id === thread.spaceId && selectedTeams(library, space, thread).some(({ id }) => id === teamId))),
+  };
+}
+
+/** Copie figée des équipes et de leurs participants, gardée par le tour : l'historique ne suit pas les modifications. */
+export function teamSnapshot(config, members) {
+  return [...new Set(members.map(({ team }) => team))].map((team) => ({
+    id: team.id, name: team.name, mission: team.mission, instructions: team.instructions,
+    agents: members.filter((member) => member.team === team).map(({ id, name, provider, model, roleId }) => ({ id, name, provider, model, role: config.roles.find((role) => role.id === roleId)?.name ?? "" })),
+  }));
 }
 
 export const permissionKeys = ["write", "install", "commands"];
@@ -370,6 +483,7 @@ export function applySession(turn, session) {
     startedAt: turn.startedAt ?? session.createdAt, maxCalls: session.maxCalls, maxCycles: session.maxCycles, state: session.state,
     team: { ...turn.team, canWrite: session.permissions.write, requestKind: session.requestKind, items: session.items, missions: session.missions, changedFiles: session.changedFiles, agents, colors: turn.team?.colors ?? {} },
   });
+  if (session.teams?.length) turn.teams ??= session.teams;
   if (session.state === "running") delete turn.completedAt; else turn.completedAt = session.updatedAt;
   if (session.result) turn.result = session.result; else delete turn.result;
   const error = session.error ?? (session.state === "interrupted" ? "Ce travail a été interrompu. Ce qui était terminé est conservé." : undefined);
@@ -389,32 +503,34 @@ export function resumePayload({ team, result }) {
     ...(team.proposalId ? { proposalId: team.proposalId } : {}) };
 }
 
-/** Configuration envoyée au serveur, qui la valide à nouveau. */
-export function teamPayload(config, agents) {
-  return agents.map(({ id, name, description, provider, model, roleId, instructions }) => {
-    const { name: roleName, description: roleDescription, instructions: roleInstructions } = config.roles.find((role) => role.id === roleId) ?? {};
-    return { id, name, description, provider, model, instructions, role: { name: roleName, description: roleDescription, instructions: roleInstructions } };
-  });
+/** Configuration envoyée au serveur, qui la valide à nouveau. Chaque équipe n'est transmise qu'une fois. */
+export function teamPayload(config, members) {
+  return {
+    teams: [...new Set(members.map(({ team }) => team))].map(({ id, name, mission, instructions }) => ({ id, name, mission, instructions })),
+    agents: members.map(({ id, name, description, provider, model, roleId, instructions, team }) => {
+      const { name: roleName, description: roleDescription, instructions: roleInstructions } = config.roles.find((role) => role.id === roleId) ?? {};
+      return { id, name, description, provider, model, instructions, teamId: team.id, role: { name: roleName, description: roleDescription, instructions: roleInstructions } };
+    }),
+  };
 }
 
 const agentField = { roleIds: "roleId", models: "model" };
 const agentUses = (agent, field, value, provider) => agent[agentField[field]] === value && (!provider || agent.provider === provider);
 const uses = (settings, field, value, only) => providers.some((provider) => (!only || provider === only) && settings?.[field]?.[provider] === value);
 
-/** Où un rôle (`roleIds`) ou un modèle (`models`) est explicitement choisi. */
-export function usageOf(config, spaces, field, value, provider) {
+/** Où un rôle (`roleIds`) ou un modèle (`models`) est explicitement choisi. Les rôles par défaut ne servent plus qu'à la migration. */
+export function usageOf(config, library, field, value, provider) {
   return {
-    defaults: uses(config.defaults, field, value, provider),
-    agents: spaces.flatMap((space) => (space.agents ?? []).filter((agent) => agentUses(agent, field, value, provider)).map((agent) => ({ space, agent }))),
+    defaults: field === "models" && uses(config.defaults, field, value, provider),
+    agents: library.teams.flatMap((team) => team.agents.filter((agent) => agentUses(agent, field, value, provider)).map((agent) => ({ team, agent }))),
   };
 }
 
 /** Remplace partout un rôle ou un modèle choisi. L'historique des exécutions garde sa propre copie. */
-export function replaceUsage(config, spaces, field, value, next, provider) {
-  for (const space of spaces) {
-    // Un nouveau tableau, pour pouvoir revenir à l'ancien si l'enregistrement échoue.
-    space.agents = space.agents?.map((agent) => agentUses(agent, field, value, provider) ? { ...agent, [agentField[field]]: next ?? "" } : agent);
-  }
+export function replaceUsage(config, library, field, value, next, provider) {
+  // Un nouveau tableau, pour pouvoir revenir à l'ancien si l'enregistrement échoue.
+  library.teams = library.teams.map((team) => team.agents.some((agent) => agentUses(agent, field, value, provider))
+    ? { ...team, agents: team.agents.map((agent) => agentUses(agent, field, value, provider) ? { ...agent, [agentField[field]]: next ?? "" } : agent) } : team);
   for (const name of provider ? [provider] : providers) {
     if (uses(config.defaults, field, value, name)) config.defaults = chooseAgentSetting(config.defaults, field, name, next ?? "");
   }

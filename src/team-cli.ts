@@ -161,7 +161,7 @@ function printSession(session: Session): void {
   print(`\nDemande\n${indent(session.message)}`);
   if (session.missions.length) {
     print("\nMissions");
-    for (const { title, status, agent, reason } of session.missions) print(`  [${missionLabels[status]}] ${title} (${agent.name})${reason ? ` : ${reason}` : ""}`);
+    for (const { title, status, agent, reason } of session.missions) print(`  [${missionLabels[status]}] ${title} (${agent.name}${agent.team ? `, ${agent.team}` : ""})${reason ? ` : ${reason}` : ""}`);
   }
   if (session.decisions.length) {
     print("\nDécisions");
