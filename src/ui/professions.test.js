@@ -92,7 +92,9 @@ test("métiers : chaque mission reçoit une recommandation utilisable", () => {
     const advice = recommendTeam({ config, library, request: { template: model, values: resolveAnswers(model, {}) } });
     const label = `${item.domain.name} · ${item.mission.name ?? model.name}`;
     assert.ok(fitsWell(advice.kind === "custom" ? advice.custom : advice.best), label);
-    if (item.domain.id === "legal") assert.equal(advice.best.team.id, "legal-research", label);
+    if (item.domain.id === "legal") assert.match(advice.best.team.id, /^(legal-research|compliance-risk)$/, label);
+    if (item.mission.team) assert.deepEqual([label, advice.kind, advice.best.team.id], [label, "team", item.mission.team]);
+    if (item.mission.team) assert.equal(advice.best.useful.length, advice.best.agents.length, label);
     if (item.domain.id === "finance") assert.ok((advice.kind === "custom" ? advice.custom : advice.best).coverage.some(({ id, level }) => id === "finance" && level === 1), label);
   }
 });

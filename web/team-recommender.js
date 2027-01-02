@@ -28,7 +28,7 @@ export const skills = {
   aiEvaluation: skill("Évaluation de l’IA", "ai-evaluator", "", /evaluation engineer|evaluator|evaluateur/, /hallucination|evaluation (de l'ia|des reponses|du modele)|jeu d'evaluation/),
   automation: skill("Automatisation de processus", "", "ai-engineer developpeur-full-stack developpeur-backend", /(?<!test )(?<!qa )automation (architect|developer|engineer)|automatisation/, /automatis(er|ation)|\bscripts?\b|\bn8n\b|zapier|power automate/),
   data: skill("Analyse de données", "statisticien", "business-analyst ai-engineer", /\bdata\b|donnees|statisti/, /analyse (de|des) donnees|tableaux? de bord|statisti|dashboard|\bcsv\b|power bi/),
-  research: skill("Recherche et synthèse", "analyste-recherche documentaliste sociologue", "business-analyst product-manager tech-lead journaliste statisticien chercheur-visuel psychosociologue responsable-innovation", /research|recherche|veille/, /etat de l'art|comparatif|benchmark|etude de marche|\bveille\b/),
+  research: skill("Recherche et synthèse", "analyste-recherche documentaliste sociologue psychosociologue", "business-analyst product-manager tech-lead journaliste statisticien chercheur-visuel responsable-innovation", /research|recherche|veille/, /etat de l'art|comparatif|benchmark|etude de marche|\bveille\b/),
   testing: skill("Tests et validation", "qa-engineer qa-automation-engineer", "", /\bqa\b|quality engineer|testeur|regression engineer/, /\btests?\b|non-regression|qualite logicielle/),
   testAutomation: skill("Automatisation des tests", "qa-automation-engineer", "qa-engineer developpeur-full-stack", /(test|qa) automation/, /tests? (automatises?|unitaires?|d'integration|end-to-end|e2e)|playwright|cypress|\bjest\b|vitest|pytest|integration continue/),
   review: skill("Relecture du code", "code-reviewer", "tech-lead", /code reviewer|relecteur de code/, /relecture (de|du) code|revue de code|maintenab|refactor|dette technique|qualite du code/),
@@ -39,14 +39,14 @@ export const skills = {
   proofreading: skill("Relecture du document", "relecteur-documents", "technical-writer evaluateur-pedagogique", /proofread|editorial reviewer|correct(eur|rice)/, /orthographe|relecture(?! (de|du) code)/),
   pedagogy: skill("Conception pédagogique", "ingenieur-pedagogique concepteur-e-learning", "enseignant evaluateur-pedagogique coach-professionnel", /learning experience|instructional|pedagogi/, /\bformation\b|pedagog|apprenants?|\batelier\b/),
   teaching: skill("Contenu et exercices", "enseignant redacteur-pedagogique evaluateur-pedagogique", "ingenieur-pedagogique dieteticien", /instructor|teacher|enseignant|formateur/, /\bexercices?\b|\bquiz\b/),
-  expertise: skill("Expertise du sujet", "expert-metier", "enseignant analyste-juridique analyste-financier specialiste-prevention-sante dieteticien educateur-specialise travailleur-social coordinateur-soins restaurateur agent-immobilier architecte-batiment consultant-environnemental", /subject matter|expert (metier|du sujet)|domain expert/, /(?!)/),
+  expertise: skill("Expertise du sujet", "expert-metier", "enseignant analyste-juridique analyste-financier specialiste-prevention-sante dieteticien educateur-specialise travailleur-social coordinateur-soins restaurateur agent-immobilier architecte-batiment consultant-environnemental responsable-rh", /subject matter|expert (metier|du sujet)|domain expert/, /(?!)/),
   marketing: field("Marketing", "stratege-marketing growth-marketer", "product-manager community-manager consultant-seo responsable-communication brand-manager business-developer responsable-e-commerce", /marketing|marketeur/, /marketing|\bseo\b|acquisition (de )?clients?|strategie de contenu/),
   strategy: field("Stratégie d’entreprise", "stratege-entreprise", "product-manager business-developer responsable-innovation", /business strateg|stratege d'entreprise|corporate strateg/, /business ?plan|modele economique|strategie (d'entreprise|commerciale)/),
   finance: field("Analyse financière", "analyste-financier", "stratege-entreprise comptable auditeur responsable-achats", /financ|comptab|controleur de gestion/, /analyse (financiere|budgetaire)|previsions? financieres?|tresorerie|comptab/),
   recruitment: field("Recrutement", "specialiste-recrutement", "responsable-rh", /recruteur|recruiter|talent acquisition|recrutement/, /recrut|offre d'emploi|entretien d'embauche|fiche de poste/),
   legal: field("Analyse juridique", "analyste-juridique", "responsable-conformite dpo responsable-risques", /juri(ste|dique)|\blegal\b|avocat|compliance|conformite|\bdpo\b/, /juridi|\bcontrats?\b|reglementa|conformite|clauses?\b/),
-  events: field("Organisation d’événements", "organisateur-evenements", "programmateur-culturel travel-planner", /\bevents?\b|evenement|wedding/, /evenement|mariage|seminaire|festival/),
-  planning: field("Planification de projet", "chef-de-projet", "product-owner organisateur-evenements", /project manager|chef de projet|\bpmo\b/, /\bplanning\b|retroplanning|gestion de projet|plan d'action/),
+  events: field("Organisation d’événements", "organisateur-evenements travel-planner", "programmateur-culturel", /\bevents?\b|evenement|wedding/, /evenement|mariage|seminaire|festival/),
+  planning: field("Planification de projet", "chef-de-projet", "product-owner organisateur-evenements travel-planner responsable-qvct community-manager", /project manager|chef de projet|\bpmo\b/, /\bplanning\b|retroplanning|gestion de projet|plan d'action/),
   process: field("Organisation et procédures", "consultant-organisation", "business-analyst responsable-rh responsable-qvct responsable-service-client gestionnaire-administratif responsable-logistique responsable-qualite responsable-production responsable-maintenance gestionnaire-immobilier", /operations|organisation/, /\bprocedures?\b|processus internes?|optimisation des (flux|processus)/),
 };
 export const skillIds = Object.keys(skills);
@@ -226,14 +226,14 @@ export function composeTeam({ config, library, needs, start = [], projectTeamIds
  * Classe les équipes, de la plus adaptée à la moins adaptée. Les agents sans utilité pour la demande font baisser le résultat ;
  * à résultat proche, l'équipe déjà utilisée, associée au projet ou habituelle pour ce type de demande passe devant.
  */
-export function rankTeams({ config, library, needs, projectTeamIds = [], currentTeamIds = [], usualTeamId }) {
+export function rankTeams({ config, library, needs, projectTeamIds = [], currentTeamIds = [], usualTeamId, missionTeamId }) {
   return library.teams.flatMap((team) => {
     const agents = team.agents.filter(({ active }) => active);
     if (!agents.length) return [];
     const result = assess(config, agents, needs);
     const wished = result.useful.filter((agent) => result.contributions.get(agent).some((id) => config.skillProviders?.[id] === agent.provider)).length;
     const score = result.ratio - 0.15 * (agents.length - result.useful.length) / agents.length + 0.03 * wished / agents.length +
-      (projectTeamIds.includes(team.id) ? 0.04 : 0) + (currentTeamIds.includes(team.id) ? 0.03 : 0) + (team.id === usualTeamId ? 0.03 : 0);
+      (projectTeamIds.includes(team.id) ? 0.04 : 0) + (currentTeamIds.includes(team.id) ? 0.03 : 0) + (team.id === usualTeamId ? 0.03 : 0) + (missionTeamId && fitsWell(result) && [missionTeamId, ...projectTeamIds, ...currentTeamIds].includes(team.id) ? 0.35 : 0);
     return [{ team, agents, ...result, score }];
   }).sort((a, b) => b.score - a.score || a.agents.length - b.agents.length || a.team.name.localeCompare(b.team.name, "fr"));
 }
@@ -241,14 +241,24 @@ export function rankTeams({ config, library, needs, projectTeamIds = [], current
 /** Une équipe convient si elle couvre l'essentiel et qu'aucune compétence indispensable ne manque. */
 export const fitsWell = ({ ratio, missing }) => ratio >= 0.7 && !missing.some(({ weight }) => weight >= 3);
 
+/** Équipe spécialisée dans la mission choisie, ou dans le sujet nommé par une demande libre. Elle ne passe devant que si elle couvre l'essentiel, et jamais devant une équipe du projet qui convient mieux. */
+function missionTeam(type, { text = "" }) {
+  return type?.missionTeam ?? type?.specialties?.find(({ words }) => new RegExp(words).test(ignoreNegations(plain(text))))?.team;
+}
+
 /** `kind` : `team` (équipe existante), `custom` (composition proposée, non enregistrée) ou `none` si la demande ne dit encore rien d'exploitable. */
 export function recommendTeam({ config, library, request, projectTeamIds = [], currentTeamIds = [] }) {
   const analysis = projectNeeds(request);
   const { needs } = analysis;
   if (!needs.length) return { ...analysis, kind: "none", ranking: [] };
-  const ranking = rankTeams({ config, library, needs, projectTeamIds, currentTeamIds, usualTeamId: analysis.type?.team });
+  const specialist = missionTeam(analysis.type, request);
+  const ranking = rankTeams({ config, library, needs, projectTeamIds, currentTeamIds, usualTeamId: analysis.type?.team, missionTeamId: specialist });
   const [best] = ranking;
-  if (best && fitsWell(best)) return { ...analysis, kind: "team", best, ranking };
+  if (best && fitsWell(best)) {
+    // Dans l'équipe spécialisée, chaque agent connaît cette mission : aucun n'est décoché d'office.
+    if (specialist && best.team.id === specialist) best.useful = best.agents;
+    return { ...analysis, kind: "team", best, ranking, specialist };
+  }
   const members = composeTeam({ config, library, needs, projectTeamIds });
   const custom = assess(config, members, needs);
   if (members.length && custom.ratio > (best?.ratio ?? 0) + 0.1) return { ...analysis, kind: "custom", members, custom, best, ranking };

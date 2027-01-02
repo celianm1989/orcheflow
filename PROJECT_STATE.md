@@ -320,8 +320,8 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 
 - Le mode Guidé demande le domaine, le métier (facultatif), puis la mission. `web/professions.js` relie 13 domaines et leurs métiers à 25 modèles génériques ; aucun métier n’a son propre formulaire.
 - Huit modèles ajoutés : produit, projet, marketing, création artistique, entreprise, recrutement, analyse documentaire, événement. Contenu, LinkedIn, recherche, formation et automatisation ont été complétés.
-- Douze rôles polyvalents (`src/business-roles.ts`), 58 rôles de métier (`src/profession-roles.ts`) et onze équipes ajoutés, soit 95 rôles et 27 équipes. Un métier sans rôle propre est couvert par un rôle existant ; la correspondance est vérifiée dans `src/ui/professions.test.js`. Ils rejoignent une fois les bibliothèques déjà enregistrées, sans toucher aux modifications de l’utilisateur.
+- Douze rôles polyvalents (`src/business-roles.ts`), 58 rôles de métier (`src/profession-roles.ts`) et dix-neuf équipes ajoutés, soit 95 rôles et 35 équipes. Un métier sans rôle propre est couvert par un rôle existant ; la correspondance est vérifiée dans `src/ui/professions.test.js`. Ils rejoignent une fois les bibliothèques déjà enregistrées, sans toucher aux modifications de l’utilisateur.
 - Les règles de finance, juridique, santé, recrutement et création (`rules`) sont écrites dans chaque demande concernée. Ce sont des consignes, pas un contrôle.
 - Vérifié : typecheck, 22 fichiers de tests sans échec, parcours dans le navigateur avec des agents simulés. Aucun essai avec de vrais agents.
 - Corrigé : dans une fenêtre basse, le formulaire guidé était écrasé et l’aperçu débordait sur le bouton d’envoi. Il garde maintenant une hauteur minimale et la page défile.
-- Équipes proposées mais non créées : Social Media, Human Resources, Market Research, Sales Enablement, Customer Experience, Compliance & Risk, Travel Planning, Product Discovery. Leurs missions utilisent les équipes existantes.
+- Une mission peut désigner une équipe spécialisée (`team` dans `web/professions.js`). Elle passe devant les autres si elle couvre l’essentiel du besoin.

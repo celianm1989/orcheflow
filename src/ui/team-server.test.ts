@@ -69,7 +69,7 @@ test("UI équipes : deux équipes collaborent, chacune avec sa mission ; seuls l
   const teams = [{ id: "t1", name: "Software Engineering", mission: "Livrer un logiciel", instructions: "Consigne logicielle" }, { id: "t2", name: "Product Design", mission: "Concevoir l’expérience", instructions: "Consigne design" }];
   const members = [{ ...agents[0], teamId: "t1" }, { ...agents[1], teamId: "t1" }, { ...agents[2], teamId: "t2" }, { ...agents[2], id: "a4", name: "Dina", model: "haiku", teamId: "t2" }];
   const { calls, origin, post } = await start(t, (call) => isAnalysis(call) ? plan([["M1", "a2"], ["M2", "a3"]]) : done(call));
-  assert.equal((await (await fetch(`${origin}/api/projects`)).json() as { defaultTeams: unknown[] }).defaultTeams.length, 27);
+  assert.equal((await (await fetch(`${origin}/api/projects`)).json() as { defaultTeams: unknown[] }).defaultTeams.length, 35);
   const lines = records(await (await post("/api/run", { ...body, agents: members, teams })).text());
   const context = ({ prompt }: Call) => JSON.parse(prompt.split("\n\nContexte JSON\n\n").at(-1)!);
   const analysis = context(calls.find(isAnalysis)!);

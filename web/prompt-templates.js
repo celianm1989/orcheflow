@@ -9,7 +9,7 @@
  * `aliases` retrouve la valeur dans le contexte du projet, `remember` la repropose dans ce projet, `lead` écrit la valeur sans son intitulé.
  *
  * Un modèle : `skills` donne les compétences utiles (3 indispensable, 2 utile, 1 secondaire) pour recommander une équipe, `detect` reconnaît le type dans une demande libre,
- * `team` départage deux équipes aussi adaptées, `rules` s'écrit toujours dans les contraintes, `general` classe le modèle parmi les missions de tous les métiers,
+ * `specialties` associe un sujet nommé en saisie libre à une équipe, `missionTeam` nomme l'équipe spécialisée dans ce travail, `team` départage deux équipes aussi adaptées, `rules` s'écrit toujours dans les contraintes, `general` classe le modèle parmi les missions de tous les métiers,
  * `subject` signale que les mots techniques décrivent le sujet et non le travail à faire.
  */
 export const AGENTS_CHOICE = "__agents__";
@@ -430,7 +430,8 @@ export const defaultTemplates = [
   },
   {
     id: "research", name: "Recherche et analyse", icon: "🔬", description: "Une question à étudier, des sources à comparer.", general: true,
-    skills: { research: 3, expertise: 2, documentation: 1, proofreading: 2 }, detect: "etat de l'art|benchmark|etude de marche|comparatif|veille", subject: true,
+    specialties: [{ words: "etude de marche|concurren", team: "market-research" }],
+    team: "research-analysis", skills: { research: 3, expertise: 2, documentation: 1, proofreading: 2 }, detect: "etat de l'art|benchmark|etude de marche|comparatif|veille", subject: true,
     role: "Équipe chargée de rechercher, de comparer et de synthétiser des informations vérifiables.", sections: { functional: "Questions à traiter" },
     fields: [
       ...group("Question",
@@ -479,7 +480,7 @@ export const defaultTemplates = [
   },
   {
     id: "product", name: "Création de produit", icon: "📦", description: "Définir un produit ou un service : son public, sa valeur et ses priorités.", general: true,
-    skills: { product: 3, business: 2, research: 2, strategy: 1 }, detect: "(creer|cree|concevoir|concois|lancer|imaginer|definir|definis) (un|mon|notre|le) (nouveau )?(produit|service|jeu)(?! ia)|vision produit|\\bbacklog\\b", subject: true,
+    missionTeam: "product-strategy", skills: { product: 3, business: 2, research: 2, strategy: 1 }, detect: "(creer|cree|concevoir|concois|lancer|imaginer|definir|definis) (un|mon|notre|le) (nouveau )?(produit|service|jeu)(?! ia)|vision produit|\\bbacklog\\b", subject: true,
     role: "Équipe chargée de définir un produit ou un service utile, réaliste et prêt à être réalisé.", sections: { functional: "Ce que le produit doit permettre" },
     fields: [
       ...group("Produit",
@@ -630,7 +631,7 @@ export const defaultTemplates = [
   },
   {
     id: "documents", name: "Analyse documentaire", icon: "🗃️", description: "Lire des documents fournis, en extraire l’essentiel et signaler les points d’attention.", general: true,
-    skills: { research: 3, expertise: 2, proofreading: 2 }, detect: "(analyser?|resumer?|synthetiser?|compare[rz]?) (ce|ces|cet|un|des|les|le|la|mes|mon|nos|notre) (documents?|contrats?|rapports?|dossiers?|pdf|factures?)|analyse documentaire|synthese documentaire", subject: true,
+    team: "research-analysis", skills: { research: 3, expertise: 2, proofreading: 2 }, detect: "(analyser?|resumer?|synthetiser?|compare[rz]?) (ce|ces|cet|un|des|les|le|la|mes|mon|nos|notre) (documents?|contrats?|rapports?|dossiers?|pdf|factures?)|analyse documentaire|synthese documentaire", subject: true,
     role: "Équipe chargée d’analyser des documents et de restituer des constats vérifiables.", sections: { functional: "Points à examiner" },
     rules: ["Rattacher chaque constat à un passage précis du document et distinguer les faits des interprétations.", "Faire vérifier par un professionnel toute conclusion juridique, financière ou médicale."],
     fields: [
@@ -654,6 +655,7 @@ export const defaultTemplates = [
   {
     id: "event", name: "Organisation d’événement", icon: "🎪", description: "Un événement, un séjour ou une programmation, du concept au planning.", general: true,
     skills: { events: 3, planning: 2, finance: 1, writing: 1, proofreading: 1 }, detect: "(organis[a-z]*|prepar[a-z]*|planifi[a-z]*) (un|une|le|la|mon|ma|notre) (evenement|mariage|seminaire|conference|salon|soiree|festival|voyage|sejour|fete)", subject: true,
+    specialties: [{ words: "voyage|sejour|itineraire|vacances", team: "travel-planning" }],
     role: "Équipe chargée de concevoir un événement et de préparer son organisation.", sections: { functional: "Déroulement et besoins" }, rules: [unverified, "Ne rien réserver et ne contacter aucun prestataire : préparer les éléments pour que l’utilisateur le fasse."],
     fields: [
       ...group("Événement",

@@ -106,10 +106,10 @@ export function createTeamAdvisor({ bar, dialog, dom, getState, setHidden, adopt
     for (const text of [roleOf(agent)?.description, agent.description, agent.instructions]) if (text?.trim()) details.append(node("p", text));
     return details;
   }
-  function agentWords(agent, result) {
+  function agentWords(agent, result, specialist = false) {
     const box = node("div"); const top = node("div"); const brings = result.contributions.get(agent) ?? [];
     top.append(agentDot({ ...agent, color: agent.color ?? "#8fb4d9" }), node("strong", agent.name), node("small", ` ${roleOf(agent)?.name ?? "Rôle introuvable"} · ${providerText(agent)}`));
-    box.append(top, ...(result.coverage.length ? [node("p", brings.length ? `Apporte : ${brings.map(label).join(", ")}.` : "Pas nécessaire d’après votre demande.", brings.length ? undefined : "muted")] : []), duties(agent));
+    box.append(top, ...(result.coverage.length ? [node("p", brings.length ? `Apporte : ${brings.map(label).join(", ")}.` : specialist ? "Complète l’équipe spécialisée pour cette mission." : "Pas nécessaire d’après votre demande.", brings.length ? undefined : "muted")] : []), duties(agent));
     return box;
   }
 
@@ -118,7 +118,8 @@ export function createTeamAdvisor({ bar, dialog, dom, getState, setHidden, adopt
     const { config, library, projectTeamIds, joined } = view.state; const { needs } = view.advice;
     const agents = team.agents.filter(({ active }) => active);
     const whole = assess(config, agents, needs);
-    const chosen = new Set((whole.useful.length ? whole.useful : agents).map(({ id }) => id));
+    const specialist = view.advice.specialist === team.id;
+    const chosen = new Set((whole.useful.length && !specialist ? whole.useful : agents).map(({ id }) => id));
     const head = node("div", undefined, "team-title"); const texts = node("div");
     texts.append(node("h3", team.name), node("p", [team.localName, team.category].filter(Boolean).join(" · "), "muted"), node("p", team.description || team.mission));
     head.append(spaceIcon(team), texts);
@@ -133,7 +134,7 @@ export function createTeamAdvisor({ bar, dialog, dom, getState, setHidden, adopt
       const row = node("label", undefined, "advice-agent"); const box = node("input"); box.type = "checkbox"; box.checked = chosen.has(agent.id);
       box.setAttribute("aria-label", `${agent.name} participe`);
       box.onchange = () => { if (box.checked) chosen.add(agent.id); else chosen.delete(agent.id); update(); };
-      row.append(box, agentWords(agent, whole));
+      row.append(box, agentWords(agent, whole, specialist));
       return row;
     }));
     const linked = projectTeamIds.includes(team.id);

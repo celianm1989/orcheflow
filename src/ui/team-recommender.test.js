@@ -44,6 +44,10 @@ test("recommandation : chaque type de projet mène à une équipe adaptée", () 
     assert.deepEqual([id, advice.kind, advice.best.team.name], [id, "team", name]);
     assert.ok(advice.best.coverage.every(({ reasons }) => reasons.length), id);
   }
+  // Une équipe du projet qui convient passe avant l'équipe spécialisée d'Orcheflow.
+  const mine = { ...structuredClone(state.library.teams.find(({ id }) => id === "product-strategy")), id: "mienne", name: "Mon équipe produit" };
+  state.library.teams.push(mine);
+  assert.equal(recommend(state, guided("product"), { projectTeamIds: ["mienne"] }).best.team.id, "mienne");
   assert.equal(recommend(state, guided("custom-project")).kind, "none");
   assert.equal(recommend(state, free("Bonjour")).kind, "none");
 });
@@ -88,12 +92,12 @@ test("recommandation : la saisie libre reconnaît le type de projet", () => {
   assert.equal(app.best.team.id, "tech-team");
   for (const id of ["recruitment", "legal", "planning", "events"]) assert.equal(app.needs.some((item) => item.id === id), false, id);
   for (const [text, id] of [["Rédige une offre d’emploi pour un développeur Python", "talent-acquisition"], ["Prépare un business plan pour mon restaurant", "business-strategy"], ["Audit SEO de mon site", "marketing-strategy"],
-    ["Organise un mariage de 80 personnes", "event-planning"], ["Rédige une clause de confidentialité", "legal-research"]]) assert.equal(recommend(state, free(text)).best.team.id, id, text);
+    ["Organise un mariage de 80 personnes", "event-planning"], ["Rédige une clause de confidentialité", "legal-research"], ["Prépare un voyage de dix jours au Portugal", "travel-planning"], ["Fais une étude de marché sur les paniers de légumes", "market-research"]]) assert.equal(recommend(state, free(text)).best.team.id, id, text);
 });
 
 test("recommandation : une composition sur mesure comble l'absence d'équipe, sans rien créer", () => {
   const state = setup();
-  state.library.teams = state.library.teams.filter(({ agents }) => !agents.some(({ roleId }) => roleId === "redacteur-contenu"));
+  state.library.teams = state.library.teams.filter(({ agents }) => !agents.some(({ roleId }) => ["redacteur-contenu", "copywriter", "community-manager", "growth-marketer"].includes(roleId)));
   const before = structuredClone(state.library);
   const advice = recommend(state, guided("linkedin-post", { subject: "Le télétravail" }));
   assert.equal(advice.kind, "custom");
