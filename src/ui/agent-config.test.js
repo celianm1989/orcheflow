@@ -14,11 +14,19 @@ function memoryStorage(initial = {}) {
   return { getItem(key) { return values.get(key) ?? null; }, setItem(key, value) { values.set(key, value); } };
 }
 
-test("rôles prédéfinis : les 25 rôles sont complets, distincts et valides", () => {
+test("rôles prédéfinis : les 95 rôles sont complets, distincts et valides", () => {
   assert.deepEqual(defaultRoles.map(({ name }) => name), [
     "Product Owner", "Product Manager", "Business Analyst", "UX Designer", "UI Designer", "Directeur artistique", "Tech Lead", "Architecte logiciel",
     "Développeur Frontend", "Développeur Backend", "Développeur Full Stack", "Code Reviewer", "AI Architect", "AI Engineer", "Prompt Engineer", "AI Evaluator",
-    "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Release Manager", "Technical Writer", "Rédacteur LinkedIn", "Assistant polyvalent",
+    "QA Engineer", "QA Automation Engineer", "Security Engineer", "Enseignant", "Ingénieur pédagogique", "Release Manager", "Technical Writer", "Rédacteur LinkedIn",
+    "Rédacteur de contenu", "Relecteur de documents", "Expert métier", "Analyste recherche", "Stratège marketing", "Stratège d’entreprise", "Analyste financier", "Spécialiste recrutement",
+    "Analyste juridique", "Chef de projet", "Consultant en organisation", "Organisateur d’événements",
+    "Community Manager", "Copywriter", "Consultant SEO", "Responsable communication", "Brand Manager", "Growth Marketer", "Responsable RH", "Responsable QVCT", "Coach professionnel", "Rédacteur pédagogique", "Concepteur e-learning",
+    "Évaluateur pédagogique", "Stratège créatif", "Chercheur visuel", "Graphiste", "Illustrateur", "Photographe", "Vidéaste", "Scénariste", "Game Designer", "Architecte d’intérieur", "Styliste", "Responsable innovation",
+    "Business Developer", "Commercial", "Account Manager", "Customer Success Manager", "Responsable service client", "Responsable e-commerce", "Responsable boutique", "Comptable", "Auditeur", "Gestionnaire administratif",
+    "Responsable des achats", "Responsable conformité", "DPO", "Responsable des risques", "Sociologue", "Psychosociologue", "Statisticien", "Documentaliste", "Journaliste", "Travel Planner", "Programmateur culturel", "Restaurateur",
+    "Spécialiste prévention santé", "Diététicien", "Éducateur spécialisé", "Travailleur social", "Coordinateur de soins", "Agent immobilier", "Gestionnaire immobilier", "Architecte du bâtiment", "Responsable logistique",
+    "Responsable qualité", "Responsable production", "Responsable maintenance", "Consultant environnemental", "Assistant polyvalent",
   ]);
   const config = fresh();
   for (const role of config.roles) {
@@ -31,8 +39,8 @@ test("rôles prédéfinis : les 25 rôles sont complets, distincts et valides", 
     for (const rule of commonInstructions.split("\n").filter((line) => line.startsWith("- "))) assert.ok(!role.instructions.includes(rule), `${role.name} : ${rule}`);
     assert.equal(role.createdAt, now);
   }
-  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 25);
-  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 25);
+  assert.equal(new Set(config.roles.map(({ id }) => id)).size, 95);
+  assert.equal(new Set(config.roles.map(({ instructions }) => parseMarkdown(instructions)[1].text)).size, 95);
   for (const provider of ["Codex", "Claude"]) assert.ok(config.roles.some(({ id }) => id === config.defaults.roleIds[provider]));
 });
 

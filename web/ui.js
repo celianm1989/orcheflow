@@ -39,8 +39,12 @@ let activeRequest;
 let supportsSessions = false; // Faux si le serveur en cours d'exécution ne conserve pas encore les sessions.
 let storedSessions = []; // Sessions enregistrées par Orcheflow, commencées ici ou dans un terminal.
 let availableProviders; // Absent si le serveur en cours d'exécution ne l'indique pas.
+let providerSkills = []; // Compétences dont le fournisseur préféré est réglable.
 let pickingProject = false;
 let demoMode = false;
+let builder; // Assistant de prompt. Absent si le serveur en cours d'exécution ne fournit pas encore ses fichiers.
+let advisor; // Recommandation d'équipe. Absente dans le même cas.
+let guided = false; // Mode de saisie affiché. Le brouillon de chaque mode est conservé.
 let persistWarningShown = false;
 
 function saveConversationsNow() {
@@ -71,6 +75,15 @@ const folderSpace = (root) => spaces.find((space) => !space.archived && sameFold
 const choice = () => activeThread ?? homeChoice;
 const teamById = (id) => library?.teams.find((team) => team.id === id);
 const teamSpace = () => currentSpace() ?? (activeThread?.project ? folderSpace(activeThread.project.root) : undefined);
+/** Équipe choisie avant que la conversation rejoigne un projet : elle y sera associée lors de l'envoi. */
+const plannedTeam = () => currentSpace() ? undefined : teamById(activeThread?.plannedTeam?.teamId);
+function chosenTeams() { const team = plannedTeam(); return team ? [team] : selectedTeams(library, teamSpace(), choice()); }
+function chosenMembers() {
+  const team = plannedTeam();
+  if (!team) return participantsOf(library, teamSpace(), choice());
+  const { agentIds } = activeThread.plannedTeam;
+  return team.agents.filter((agent) => agent.active && (!agentIds || agentIds.includes(agent.id))).map((agent) => ({ ...agent, team }));
+}
 const currentFolder = () => activeThread?.project ?? activeSpace?.folder;
 const byActivity = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
 const threadsOf = (space) => conversations.filter((thread) => thread.spaceId === space.id).sort(byActivity);
@@ -112,15 +125,17 @@ function showTeam() {
     : granted.write
     ? `Permissions du projet : ${permissionKeys.filter((key) => granted[key]).map((key) => permissionTexts[key][0].toLowerCase()).join(", ")}.`
     : "Permissions du projet : lecture seule. Si votre demande exige des fichiers, Orcheflow demandera votre accord.";
-  const selected = selectedTeams(library, space, choice());
-  const members = participantsOf(library, space, choice());
+  const selected = chosenTeams();
+  const members = chosenMembers();
+  const planned = plannedTeam();
   const active = selected.flatMap((team) => team.agents.filter((agent) => agent.active));
   const wanted = choice().targetAgentId;
   addressee.replaceChildren(new Option(`${selected.length > 1 ? "Toutes les équipes choisies" : "Toute l’équipe"} · Orcheflow choisit les agents utiles`, ""),
     ...members.map((agent) => new Option([agent.name, ...(selected.length > 1 ? [agent.team.name] : []), roleName(agent)].join(" · "), agent.id)));
   addressee.value = members.some(({ id }) => id === wanted) ? wanted : "";
   const newTeam = teamById(library.newProjectTeamId);
-  byId("team-summary").textContent = !space ? `Conversation indépendante. À l’envoi, Orcheflow créera un projet pour ce dossier, ${newTeam ? `avec l’équipe « ${newTeam.name} »` : "sans équipe"}, et y rattachera la conversation.`
+  byId("team-summary").textContent = planned ? `Équipe « ${planned.name} » choisie, ${members.length} agent(s) sur ${active.length}. À l’envoi, la conversation rejoindra ${space ? `le projet « ${space.name} »` : "un nouveau projet créé pour ce dossier"}, et l’équipe y sera associée.`
+    : !space ? `Conversation indépendante. À l’envoi, Orcheflow créera un projet pour ce dossier, ${newTeam ? `avec l’équipe « ${newTeam.name} »` : "sans équipe"}, et y rattachera la conversation.`
     : !joined ? `Conversation indépendante. À l’envoi, elle rejoindra le projet « ${space.name} », qui utilise ce dossier, avec son équipe par défaut et ses permissions.`
     : !teamsOf(library, space).length ? "Aucune équipe dans ce projet. Assignez-en une pour lancer une demande."
     : !selected.length ? "Aucune équipe choisie. Ajoutez-en une ci-dessous."
@@ -140,7 +155,8 @@ function showTeam() {
     const heading = node("div", undefined, "team-heading"); heading.title = team.mission;
     heading.append(spaceIcon(team), node("strong", team.name));
     if (joined) heading.append(named(textButton("✕", () => change(() => chooseTeam(library, space, choice(), team.id, false)), "thread-action"), `Retirer l’équipe ${team.name} de la conversation`));
-    group.append(heading, ...team.agents.filter((agent) => agent.active).map((agent) => {
+    // Avant l'envoi, les cases ne sont pas affichées : seuls les agents retenus le sont.
+    group.append(heading, ...team.agents.filter((agent) => agent.active && (!planned || members.some(({ id }) => id === agent.id))).map((agent) => {
       const label = node("label", undefined, "participant");
       const box = node("input"); box.type = "checkbox"; box.checked = members.some(({ id }) => id === agent.id); box.hidden = !joined;
       box.onchange = () => change(() => chooseParticipant(library, space, choice(), agent.id, box.checked));
@@ -151,6 +167,23 @@ function showTeam() {
     }));
     return group;
   }));
+  advisor?.refresh();
+}
+
+/** Choisit une équipe pour la conversation et l'associe à son projet. Aucune permission n'est ajoutée. */
+function adoptTeam(teamId, agentIds, makeDefault = false) {
+  const space = currentSpace();
+  const owner = choice();
+  if (!space) owner.plannedTeam = { teamId, ...(agentIds ? { agentIds } : {}) };
+  else {
+    if ((!space.teamIds?.includes(teamId) || makeDefault) && !changeSpaces(() => { associateTeam(space, teamId); if (makeDefault) space.defaultTeamId = teamId; })) return false;
+    owner.teamIds = [teamId];
+    if (agentIds) owner.agentIds = agentIds; else delete owner.agentIds;
+  }
+  delete owner.targetAgentId;
+  if (activeThread) touchConversation();
+  refreshAgents();
+  return true;
 }
 
 const permissionTexts = {
@@ -206,10 +239,12 @@ function syncControls() {
   const locked = running || pickingProject;
   const available = Boolean(activeThread || activeSpace);
   const space = currentSpace();
-  byId("send").disabled = locked || !available || !input.value.trim();
+  byId("send").disabled = locked || !available || (!guided && !input.value.trim());
+  for (const id of ["prompt-builder", "mode-free", "mode-guided"]) byId(id).disabled = locked;
   if (activeThread?.workspaceMissing || space?.archived || (activeSpace && !activeThread && activeSpace.folderMissing)) byId("send").disabled = true;
   const team = teamSpace();
-  if (supportsTeams && team && !participantsOf(library, team, choice()).length) byId("send").disabled = true;
+  if (supportsTeams && team && !chosenMembers().length) byId("send").disabled = true;
+  byId("team-advice").inert = locked;
   addressee.disabled = locked;
   for (const control of document.querySelectorAll("#participants input, #participants button, #team-picker input, #space-home button, #space-home .picker input")) control.disabled = locked;
   byId("manage-agents").disabled = locked;
@@ -225,6 +260,67 @@ function syncControls() {
   input.disabled = locked;
   for (const control of Object.values(settingControls)) control.disabled = locked;
   for (const button of document.querySelectorAll("#spaces button, #threads button, #stored-sessions button, #context-bar button")) button.disabled = locked;
+}
+
+/** Une demande guidée appartient à la conversation ou, avant elle, à l'accueil du projet. */
+const draftOwner = () => activeThread ?? activeSpace;
+let draftTimer;
+function saveDraft() {
+  clearTimeout(draftTimer);
+  draftTimer = undefined;
+  // Un brouillon ne change pas l'ordre des conversations.
+  saveConversationsNow();
+  if (storage) saveSpaces(storage, spaces);
+}
+function draftChanged() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(saveDraft, 400);
+  showDraftMark();
+  adviseLater();
+}
+let adviceTimer;
+/** La recommandation suit la saisie, sans la ralentir. */
+function adviseLater() { clearTimeout(adviceTimer); adviceTimer = setTimeout(() => advisor?.refresh(), 250); }
+window.addEventListener("pagehide", () => { if (draftTimer) saveDraft(); });
+function showDraftMark() { byId("mode-guided").textContent = !guided && builder?.hasAnswers(draftOwner()?.promptDraft) ? "Guidé · brouillon" : "Guidé"; }
+
+/** Affiche la saisie libre ou le formulaire. Aucun des deux brouillons n'est effacé. */
+function showInputMode(next) {
+  guided = Boolean(next && builder && draftOwner());
+  const owner = draftOwner();
+  if (guided) { owner.promptDraft ??= { answers: {} }; owner.promptDraft.open = true; builder.show(); }
+  else { delete owner?.promptDraft?.open; byId("prompt-builder").replaceChildren(); }
+  byId("prompt-builder").hidden = !guided;
+  input.hidden = guided;
+  document.querySelector(".conversation").toggleAttribute("data-guided", guided);
+  byId("mode-free").setAttribute("aria-pressed", String(!guided));
+  byId("mode-guided").setAttribute("aria-pressed", String(guided));
+  showDraftMark();
+  syncControls();
+  advisor?.refresh();
+}
+function switchInputMode(next, templateId) {
+  const owner = draftOwner();
+  if (!owner || activeRequest) return;
+  if (templateId) { owner.promptDraft ??= { answers: {} }; owner.promptDraft.templateId = templateId; delete owner.promptDraft.mission; }
+  showInputMode(next);
+  draftChanged();
+  (guided ? byId("prompt-template") : input).focus();
+}
+
+/** Demande envoyée depuis le formulaire : son titre, son texte et de quoi le rouvrir. */
+function guidedMessage(turn) {
+  const detail = node("details");
+  detail.append(node("summary", `Prompt envoyé${turn.guided.edited ? ", modifié à la main" : ""}`), markdownView(turn.message));
+  return [node("p", turn.title ?? turn.guided.templateName), detail, ...(builder ? [textButton("Réutiliser ce formulaire", () => reuseForm(turn), "link-button")] : [])];
+}
+function reuseForm({ guided: { templateId, templateName, answers, choice: mission } }) {
+  const owner = draftOwner();
+  if (!owner || activeRequest) return;
+  if (builder.hasAnswers(owner.promptDraft) && !window.confirm("Remplacer les réponses du formulaire en cours par celles de cette demande ?")) return;
+  owner.promptDraft = { templateId, ...mission, answers: structuredClone(answers) };
+  switchInputMode(true);
+  if (!builder.hasTemplate(templateId)) setNotice(`Le modèle « ${templateName} » n’existe plus. Choisissez une autre mission : les réponses communes seront reprises.`);
 }
 
 function historyList() {
@@ -588,7 +684,7 @@ function render() {
   if (home) renderSpaceHome(home);
   for (const turn of turns) {
     const user = node("article", undefined, "message user");
-    user.append(node("span", turn.target ? `Vous → ${turn.target}` : "Vous", "message-label"), node("p", turn.message));
+    user.append(node("span", turn.target ? `Vous → ${turn.target}` : "Vous", "message-label"), ...(turn.guided ? guidedMessage(turn) : [node("p", turn.message)]));
     messages.append(user, ...(turn.mode === "team" ? teamTurn(turn) : pastTurn(turn)));
   }
   historyList();
@@ -1051,10 +1147,10 @@ function giveFirstTeam(space, teamId = library?.newProjectTeamId) {
 }
 
 /** Crée le projet d'un dossier. Renvoie undefined si l'enregistrement échoue. */
-function addSpace(folder) {
+function addSpace(folder, teamId) {
   const now = new Date().toISOString();
   const space = { id: newId(), createdAt: now, updatedAt: now, name: folder.name, description: "", icon: "📁", color: "#7fb069", instructions: "", memory: memoryTemplate, references: [], archived: false, folder, folderMissing: false, settings: {} };
-  giveFirstTeam(space);
+  giveFirstTeam(space, teamId);
   spaces.push(space);
   if (saveSpacesNow()) return space;
   spaces.pop();
@@ -1102,6 +1198,8 @@ function activateConversation(thread) {
   if (!spaceOf(thread) && thread.project?.id && [...projectSelect.options].some((option) => option.value === thread.project.id)) projectSelect.value = thread.project.id;
   applySettings();
   input.value = "";
+  // Une conversation commencée s'ouvre sur ses échanges ; son brouillon reste dans le mode guidé.
+  showInputMode(!thread.turns.length && thread.promptDraft?.open);
   setNotice(!thread.workspaceMissing ? "" : `Le dossier sauvegardé n’est plus disponible : ${thread.project.root}. Choisissez-en un autre avec « Changer de dossier… ».`);
   refreshView();
   void syncSessions();
@@ -1131,6 +1229,7 @@ function openSpace(space, tab = "conversations") {
   spaceTab = tab;
   applySettings();
   input.value = "";
+  showInputMode(false);
   setNotice(space.archived ? "Ce projet est archivé. Restaurez-le pour lancer une exécution."
     : space.folderMissing ? `Le dossier du projet n’est plus disponible : ${space.folder.root}. Choisissez-en un autre avec « Changer de dossier… ».` : "");
   refreshView();
@@ -1330,6 +1429,8 @@ agentForm.onsubmit = (event) => {
 byId("config-dialog").addEventListener("close", () => {
   if (byId("agent-dialog").open) { agentRole.set(config?.roles.some(({ id }) => id === agentRole.value) ? agentRole.value : undefined); agentModel.set(agentModel.value); showAgentRole(); }
   else refreshAgents();
+  // Un modèle a pu être modifié ou supprimé.
+  if (guided) showInputMode(true);
 });
 byId("edit-permissions").onclick = () => { const space = currentSpace(); if (!space) return; openSpace(space, "permissions"); document.querySelector(".permissions-section")?.scrollIntoView({ block: "start" }); };
 byId("manage-agents").onclick = () => { const space = currentSpace(); if (space) openSpace(space, "teams"); };
@@ -1490,7 +1591,7 @@ function showConfigTab(tab) {
   for (const button of document.querySelectorAll("[data-config-tab]")) {
     if (button.dataset.configTab === tab) button.setAttribute("aria-current", "true"); else button.removeAttribute("aria-current");
   }
-  ({ general: showGeneral, roles: showRoles, models: showModels, teams: showTeams })[tab]();
+  ({ general: showGeneral, roles: showRoles, models: showModels, teams: showTeams, templates: () => builder ? builder.showLibrary(configContent) : configContent.replaceChildren(node("p", restartNotice)) })[tab]();
 }
 
 function configPicker(id, label, getOptions, value, onChange) {
@@ -1519,7 +1620,24 @@ function showGeneral() {
     (id) => changeLibrary((next) => { next.newProjectTeamId = id; })) : { host: node("p", restartNotice, "muted") };
   configContent.replaceChildren(
     node("h3", "Limites"), node("p", "Valeurs utilisées quand ni la conversation ni son projet ne les précisent.", "muted"), grid,
-    node("h3", "Équipe d’un nouveau projet"), node("p", "Un nouveau projet est associé à cette équipe. Les projets existants ne changent pas.", "muted"), host);
+    node("h3", "Équipe d’un nouveau projet"), node("p", "Un nouveau projet est associé à cette équipe. Les projets existants ne changent pas.", "muted"), host,
+    ...(providerSkills.length ? [providerPreferences()] : []));
+}
+/** Préférences de l'utilisateur, sans valeur imposée : elles ne servent qu'à recommander, et ne modifient aucun agent. */
+function providerPreferences() {
+  const block = node("details", undefined, "provider-preferences"); const summary = node("summary");
+  const count = () => { const set = Object.keys(config.skillProviders ?? {}).length; summary.textContent = `Codex ou Claude selon la compétence · ${set ? `${set} préférence(s)` : "aucune préférence"}`; };
+  const grid = node("div", undefined, "config-grid");
+  grid.append(...providerSkills.map(([id, name]) => {
+    const label = node("label", name); const select = node("select");
+    select.append(new Option("Selon mes agents", ""), ...providers.map((provider) => new Option(provider, provider))); select.value = config.skillProviders?.[id] ?? "";
+    select.onchange = () => { if (changeConfig((next) => { next.skillProviders = { ...next.skillProviders }; if (select.value) next.skillProviders[id] = select.value; else delete next.skillProviders[id]; })) count(); else select.value = config.skillProviders?.[id] ?? ""; };
+    label.append(select);
+    return label;
+  }));
+  count();
+  block.append(summary, node("p", "Ces préférences guident la recommandation d’équipe. Le fournisseur de vos agents existants ne change pas.", "muted"), grid);
+  return block;
 }
 
 const teamFilter = { query: "", category: "" };
@@ -2352,13 +2470,20 @@ function showReport(report) {
 /** `resumed` : tour inachevé à reprendre. La demande d'origine et son suivi repartent, pas la saisie en cours. */
 async function submit(event, resumed) {
   event.preventDefault();
-  const request = resumed ? resumed.message : input.value.trim();
-  if (activeRequest || pickingProject || !currentFolder() || !request) return;
+  if (activeRequest || pickingProject || !currentFolder()) return;
+  const form = guided && !resumed ? builder.prepare() : undefined;
+  if (guided && !resumed && !form) return;
+  const request = resumed ? resumed.message : form?.text ?? input.value.trim();
+  if (!request) return;
   if (!activeThread) {
     // Depuis l'accueil d'un projet, l'envoi crée la conversation.
-    const draft = { text: input.value, choice: homeChoice };
+    const draft = { text: input.value, choice: homeChoice, prompt: activeSpace.promptDraft };
+    delete activeSpace.promptDraft;
     startConversation(activeSpace.folder, activeSpace);
     input.value = draft.text;
+    if (draft.prompt) activeThread.promptDraft = draft.prompt;
+    if (form) showInputMode(true);
+    saveDraft();
     Object.assign(activeThread, draft.choice);
     homeChoice = {};
     showTeam();
@@ -2373,9 +2498,13 @@ async function submit(event, resumed) {
     const { id, name, root } = activeThread.project;
     space = folderSpace(root);
     joinedNotice = space ? `Conversation rattachée au projet « ${space.name} », qui utilise ce dossier.` : `Projet « ${name} » créé pour ce dossier. La conversation y est rattachée.`;
-    space ??= addSpace({ id, name, root });
+    const planned = plannedTeam();
+    space ??= addSpace({ id, name, root }, planned?.id);
     if (!space) return;
+    const { agentIds } = activeThread.plannedTeam ?? {};
     activeThread.spaceId = space.id;
+    if (planned && !adoptTeam(planned.id, agentIds)) { delete activeThread.spaceId; setNotice("Enregistrement impossible : le stockage local est indisponible ou plein."); return; }
+    delete activeThread.plannedTeam;
     void syncPermissions(space);
     showTeam();
   }
@@ -2399,11 +2528,14 @@ async function submit(event, resumed) {
   turn.teams = teamSnapshot(config, members);
   if (target) turn.target = [target.name, ...(turn.teams.length > 1 ? [target.team.name] : [])].join(" · ");
   if (resumed) turn.resumed = true;
+  // Une reprise garde la présentation de la demande d'origine.
+  if (form) Object.assign(turn, { title: form.title, guided: form.guided });
+  else if (resumed?.guided) Object.assign(turn, { title: resumed.title, guided: resumed.guided });
   if (resumed?.sessionId) turn.sessionId = resumed.sessionId;
   turn.state = "running";
   turn.startedAt = new Date().toISOString();
   activeThread.turns.push(turn);
-  if (activeThread.turns.length === 1) activeThread.title = titleFromMessage(turn.message);
+  if (activeThread.turns.length === 1) activeThread.title = titleFromMessage(turn.title ?? turn.message);
   const data = {
     projectId: activeThread.project.id, workspacePath: activeThread.project.path ?? "", message: turn.message, history, mode: turn.mode,
     maxCalls: turn.maxCalls, maxCycles: turn.maxCycles, permissions, ...teamPayload(config, members), ...(target ? { targetAgentId: target.id } : {}),
@@ -2412,7 +2544,12 @@ async function submit(event, resumed) {
   };
   const controller = new AbortController();
   activeRequest = controller;
-  if (!resumed) input.value = "";
+  if (form) {
+    builder.rememberAnswers(space, form);
+    saveSpacesNow();
+    delete activeThread.promptDraft;
+    showInputMode(false);
+  } else if (!resumed) input.value = "";
   setNotice(joinedNotice);
   resetActivity();
   byId("activity-summary").textContent = "Démarrage…";
@@ -2532,7 +2669,7 @@ async function submit(event, resumed) {
     if (turn.result) {
       space.memory = rememberRun(space.memory, {
         // Le titre de la conversation peut venir d'un autre projet; la demande, non.
-        date: new Date().toLocaleDateString("sv-SE"), title: titleFromMessage(turn.message),
+        date: new Date().toLocaleDateString("sv-SE"), title: titleFromMessage(turn.title ?? turn.message),
         status: { succeeded: "terminé", completed: "terminé", partial: "partiellement satisfait", failed: "échec" }[turn.state] ?? turn.state,
         summary: turn.result.final,
       });
@@ -2549,8 +2686,8 @@ async function submit(event, resumed) {
 }
 
 byId("composer").addEventListener("submit", submit);
-async function copyDiagnostic(turn) {
-  const text = diagnosticText(turn);
+const copyDiagnostic = (turn) => copyText(diagnosticText(turn), "Diagnostic copié.", "Copie impossible. Sélectionnez le texte des consoles.");
+async function copyText(text, done, failed) {
   let copied = false;
   try { await navigator.clipboard.writeText(text); copied = true; }
   catch {
@@ -2560,15 +2697,23 @@ async function copyDiagnostic(turn) {
     copied = document.execCommand("copy");
     field.remove();
   }
-  setNotice(copied ? "Diagnostic copié." : "Copie impossible. Sélectionnez le texte des consoles.");
+  setNotice(copied ? done : failed);
 }
-input.addEventListener("input", syncControls);
+input.addEventListener("input", () => { syncControls(); adviseLater(); });
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     byId("composer").requestSubmit();
   }
 });
+byId("prompt-builder").addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.defaultPrevented) return;
+  if (event.ctrlKey || event.metaKey) { event.preventDefault(); byId("composer").requestSubmit(); }
+  // Entrée dans un champ court n'envoie pas une demande inachevée.
+  else if (event.target.matches("input")) event.preventDefault();
+});
+byId("mode-free").onclick = () => switchInputMode(false);
+byId("mode-guided").onclick = byId("start-guided").onclick = () => switchInputMode(true);
 projectSelect.addEventListener("change", selectProject);
 /** Ouvre le sélecteur Windows et ajoute le dossier choisi à la liste. */
 async function pickFolder() {
@@ -2656,8 +2801,43 @@ byId("create-folder").onclick = async () => {
 byId("file-explorer").addEventListener("toggle", refreshFiles);
 byId("stop").onclick = () => activeRequest?.abort();
 for (const button of document.querySelectorAll("[data-prompt]")) {
-  button.onclick = () => { input.value = button.dataset.prompt; syncControls(); input.focus(); };
+  button.onclick = () => { input.value = button.dataset.prompt; syncControls(); adviseLater(); input.focus(); };
 }
+
+try {
+  const { createPromptBuilder, hasAnswers, rememberAnswers } = await import("/prompt-builder.js");
+  builder = { hasAnswers, rememberAnswers, ...createPromptBuilder({
+    host: byId("prompt-builder"), storage, dom: { node, textButton, named, configField, configRow, formActions, submitButton, configMessage },
+    getDraft: () => draftOwner()?.promptDraft, getSpace: teamSpace, getFreeText: () => input.value, moveFreeText() { const text = input.value; input.value = ""; return text; }, onChange: draftChanged,
+    copyText: (text) => copyText(text, "Prompt copié.", "Copie impossible. Sélectionnez le texte du prompt."),
+    openLibrary: () => openConfig("templates"),
+    useTemplate(id) { switchInputMode(true, id); byId("config-dialog").close(); },
+  }) };
+  byId("input-modes").hidden = byId("start-guided").hidden = false;
+  const [{ createTeamAdvisor, skillLabels }, { teamAgents }] = await Promise.all([import("/team-advisor.js"), import("/team-recommender.js")]);
+  providerSkills = skillLabels;
+  advisor = createTeamAdvisor({
+    bar: byId("team-advice"), dialog: byId("team-advice-dialog"),
+    dom: { node, textButton, named, configField, formActions, submitButton, spaceIcon, agentDot, createPicker, providerText: (agent) => { const provider = actualProvider(agent, availableProviders); return provider === agent.provider ? provider : `${provider} (remplace ${agent.provider})`; } },
+    getState() {
+      const owner = draftOwner();
+      if (!supportsTeams || !owner || spaceOf(activeThread)?.archived || activeSpace?.archived) return undefined;
+      const text = input.value.trim();
+      return { config, library, request: guided ? builder.request() : text ? { text, templates: builder.templates() } : undefined,
+        projectTeamIds: teamSpace()?.teamIds ?? [], currentTeamIds: chosenTeams().map(({ id }) => id), joined: Boolean(currentSpace()), started: Boolean(activeThread?.turns.length), hidden: choice().hideTeamAdvice };
+    },
+    setHidden(hidden) { choice().hideTeamAdvice = hidden; if (activeThread) saveConversationsNow(); },
+    adopt: adoptTeam,
+    saveTeam(values, members, adopted) {
+      const problem = teamProblem(library, values);
+      if (problem) return problem;
+      const now = new Date().toISOString(); const id = newId();
+      if (!changeLibrary((next) => { next.teams.push(createTeam({ ...values, agents: teamAgents(config, members, now, newId) }, now, id)); }) || (adopted && !adoptTeam(id))) return "Enregistrement impossible : le stockage local est indisponible ou plein.";
+      setNotice(`Équipe « ${values.name} » enregistrée${adopted ? " et choisie pour cette conversation" : ""}. Elle se modifie dans Configuration > Équipes.`);
+      return undefined;
+    },
+  });
+} catch { /* Un serveur plus ancien ne fournit pas l'assistant : la saisie libre reste utilisable. */ }
 
 try {
   const response = await fetch("/api/projects");

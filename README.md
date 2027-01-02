@@ -64,7 +64,7 @@ npm.cmd run ui
 
 1. Ouvrez <http://127.0.0.1:4174>.
 2. Cliquez sur **Choisir un dossier…** et sélectionnez votre projet. Vous pouvez coller son chemin dans la barre d’adresse de la fenêtre.
-3. Écrivez votre demande, puis cliquez sur **Envoyer**.
+3. Écrivez votre demande, puis cliquez sur **Envoyer**. Pour vous faire aider, choisissez **Guidé** : choisissez votre domaine, votre métier si vous le souhaitez, puis votre mission, et un formulaire prépare le texte. Orcheflow recommande aussi une équipe selon la demande ; vous restez libre de la changer ou de l’ignorer.
 4. Si la demande exige de modifier des fichiers, Orcheflow vous demande la permission. Dans un dépôt Git, vous relisez ensuite les changements avant de les appliquer. Ailleurs, les agents écrivent directement dans le dossier : faites-en une copie avant.
 
 L’équipe s’utilise aussi dans le terminal. Cette commande affiche l’aide :

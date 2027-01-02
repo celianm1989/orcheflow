@@ -58,7 +58,7 @@ Les équipes forment une bibliothèque commune, dans **⚙ Configuration › Éq
 
 La rubrique permet de rechercher, filtrer par catégorie, créer, ouvrir, modifier, dupliquer et supprimer une équipe. La fiche d’une équipe contient son nom, son nom français, sa description, sa mission, sa catégorie, son icône, sa couleur, ses livrables attendus, ses critères de réussite, ses instructions collectives en Markdown, ses projets et ses agents. Deux équipes ne peuvent pas porter le même nom.
 
-Orcheflow fournit 16 équipes : Software Delivery, AI Engineering, Product Strategy, Digital Product Design, Quality Engineering, Architecture & Security, Learning Experience, Creative Studio, Technical Documentation, AI Agent Development, Rapid Prototyping, Software Modernization, Full Product Delivery, Technical Advisory, Business Process Automation et Tech Team. Leurs agents utilisent les rôles de votre bibliothèque, vos modèles par défaut, dont l’accès n’est pas vérifié, et des instructions propres à leur mission. Ces équipes se modifient, se dupliquent et se suppriment ; une équipe supprimée ne revient pas.
+Orcheflow fournit 27 équipes. Onze servent des métiers non techniques : Editorial, Marketing Strategy, Learning Design, Talent Acquisition, Business Strategy, Financial Analysis, Research & Analysis, Legal Research, Operations Excellence, Project Management et Event Planning. Les seize autres : Software Delivery, AI Engineering, Product Strategy, Digital Product Design, Quality Engineering, Architecture & Security, Learning Experience, Creative Studio, Technical Documentation, AI Agent Development, Rapid Prototyping, Software Modernization, Full Product Delivery, Technical Advisory, Business Process Automation et Tech Team. Leurs agents utilisent les rôles de votre bibliothèque, vos modèles par défaut, dont l’accès n’est pas vérifié, et des instructions propres à leur mission. Ces équipes se modifient, se dupliquent et se suppriment ; une équipe supprimée ne revient pas.
 
 Huit d’entre elles remplacent les équipes de la première bibliothèque. Au chargement, une ancienne équipe intacte est mise à jour sur place : ses projets et ses conversations restent associés. Une ancienne équipe que vous avez modifiée n’est pas touchée, et la nouvelle s’ajoute à côté. Si vous aviez supprimé l’ancienne, la nouvelle n’est pas ajoutée.
 
@@ -87,6 +87,59 @@ Une équipe s’assigne à un projet de trois façons :
 La première équipe assignée devient l’équipe par défaut. Une équipe ajoutée ensuite ne la remplace pas : utilisez **Utiliser par défaut**, ou ajoutez-la dans une conversation.
 
 La rubrique **Équipes** d’un projet permet aussi d’en créer une, de choisir l’équipe par défaut et de retirer une équipe sans la supprimer de la bibliothèque. Un nouveau projet reçoit l’équipe choisie dans **Général**, Software Delivery Team au départ.
+
+### Construire une demande
+
+La zone de saisie propose deux modes. **Libre** est le champ de texte habituel. **Guidé** affiche un formulaire selon votre mission, parmi 25 modèles. Passer de l’un à l’autre ne perd rien : chaque mode garde son contenu. Le brouillon guidé est enregistré avec la conversation ou l’accueil du projet ; le texte libre non envoyé ne survit pas au rechargement de la page.
+
+- Les champs utiles sont affichés, les autres sont sous **Options avancées**. Seuls les champs marqués « obligatoire » doivent être remplis.
+- Pour un choix technique, **Laisser les agents choisir** le place dans la section « Décisions laissées aux agents » du prompt. Un choix fait par vous y figure comme imposé.
+- Le prompt se met à jour pendant la saisie, sans appel de modèle. Une section sans réponse n’apparaît pas.
+- Le texte est modifiable jusqu’à l’envoi. Dès qu’il l’est, le formulaire ne le remplace plus sans votre accord. Le texte modifié est envoyé tel quel.
+- Un prompt compte 8 000 caractères au plus.
+- Dans la conversation, **Réutiliser ce formulaire** rouvre une demande passée avec ses réponses.
+
+Des réponses sont proposées à partir du projet, et leur origine est indiquée sous le champ. Orcheflow cherche, dans l’ordre : vos réponses à la dernière demande guidée, les instructions, la mémoire, puis le nom et la description du projet. Dans les instructions et la mémoire, il reconnaît une ligne `Ton : direct et sobre` ou une section `## Expressions à éviter`. Il n’interprète pas le reste du texte, que les agents reçoivent de toute façon.
+
+La demande suit ensuite le chemin habituel : mêmes équipes, mêmes permissions, mêmes limites. Le niveau d’autonomie choisi dans le formulaire est une consigne ; il n’accorde aucune permission.
+
+### Domaine, métier et mission
+
+Trois choix mènent au formulaire : le **domaine**, le **métier** (facultatif), puis la **mission**. Un entrepreneur peut donc préparer une publication LinkedIn sans se dire Community Manager. Les autres missions restent toujours dans la liste, et les réponses déjà saisies sont gardées.
+
+Les métiers n’ont pas chacun leur formulaire. Une mission ouvre l’un des modèles génériques, avec son nom, ses livrables et ses règles. Par exemple, « Grille d’entretien » ouvre le modèle Recrutement. Pour « Automatisation d’un processus », les missions des métiers non techniques proposent d’abord un processus décrit par écrit ; vous pouvez demander une automatisation à la place.
+
+Certaines règles sont toujours ajoutées à la demande. Elles sont listées en haut du formulaire :
+
+- Finance : validation par un professionnel avant toute décision réelle.
+- Juridique : préparation et analyse seulement, sources citées, validation humaine obligatoire.
+- Santé : aucun diagnostic, validation par les professionnels concernés.
+- Recrutement : critères liés au poste, évaluation finale par une personne.
+- Création artistique : aucune image ni vidéo promise sans outil capable de la produire.
+
+Ces règles sont des consignes données aux agents, pas un contrôle du résultat : relisez-le. Un texte modifié à la main peut les retirer. Les agents n’ont pas accès à Internet : ajoutez au projet les documents et les chiffres nécessaires. Les missions sont définies dans `web/professions.js`.
+
+### Modèles de formulaire
+
+**Gérer les modèles**, ou **Configuration > Formulaires**, liste les modèles. Ceux d’Orcheflow ne se modifient pas : dupliquez-les pour les adapter. Dans vos modèles, vous pouvez ajouter, retirer et ordonner les champs, et choisir leur type, leurs options, leur valeur par défaut, leur exemple et leur section dans le prompt. Vos modèles servent dans tous vos projets et restent dans ce navigateur.
+
+### Équipe recommandée
+
+Sous la saisie, en mode Guidé comme en mode Libre, Orcheflow recommande une équipe et la met à jour pendant que vous écrivez. Le calcul se fait dans le navigateur, sans appel de modèle. Vous pouvez l’ignorer ou la masquer : l’envoi ne dépend pas d’elle. Dans une conversation commencée, un simple lien reste affiché.
+
+La recommandation part du type de projet, puis des mots de vos réponses : technologies, contraintes, sécurité, qualité, livrables. Elle en tire les compétences utiles et les compare aux rôles des agents actifs de toutes vos équipes, celles du projet comprises. L’équipe la plus adaptée passe devant la plus grande.
+
+**Voir et adapter** ouvre trois façons de choisir :
+
+- **Recommandation** : compétences couvertes, en partie ou manquantes, raison de chacune, agents avec leur rôle, leur fournisseur et leurs responsabilités. Les agents sans utilité repérée sont décochés. Décocher un agent ne change que la conversation.
+- **Équipe existante** : toutes les équipes, de la plus à la moins adaptée.
+- **Composition personnalisée** : ajoutez ou retirez des agents et des rôles, puis enregistrez une nouvelle équipe. Ses agents sont des copies, les équipes d’origine ne changent pas. Sans équipe adaptée, Orcheflow propose lui-même une composition ici ; rien n’est créé avant votre enregistrement.
+
+Utiliser une équipe l’associe au projet de la conversation, sans ajouter de permission. Une case en fait aussi l’équipe par défaut du projet. Pour une conversation indépendante, l’association se fait à l’envoi.
+
+Un agent existant garde son fournisseur. Pour un agent créé depuis un rôle, Orcheflow suit vos préférences de **Configuration > Général > Codex ou Claude selon la compétence**, puis les agents déjà configurés avec ce rôle, puis cherche à équilibrer les deux. Aucune préférence n’est définie au départ.
+
+Un modèle de formulaire personnel peut préciser ses « Compétences utiles ». Sans elles, seuls les mots des réponses comptent. La reconnaissance repose sur des mots : une formulation inhabituelle peut donner une recommandation moins juste.
 
 ### Demande à l’équipe
 
@@ -182,7 +235,7 @@ Le bouton **⚙ Configuration**, en bas de la barre latérale, ouvre quatre rubr
 
 ### Rôles
 
-Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 25 rôles, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
+Un rôle contient un nom, une catégorie, une description courte et des instructions en Markdown. Il ne dépend d’aucun fournisseur : Codex et Claude peuvent prendre le même. Orcheflow fournit 95 rôles, classés par catégorie, dont un grand nombre pour des métiers non techniques, tous modifiables. La rubrique permet de rechercher, filtrer par catégorie, créer, modifier, dupliquer et supprimer. Deux rôles ne peuvent pas porter le même nom. Un rôle supprimé ne revient pas au démarrage. Un nouveau rôle fourni par Orcheflow s’ajoute une fois à une bibliothèque existante, sauf si un de vos rôles porte déjà ce nom. Si un rôle est utilisé, Orcheflow liste ses usages et demande un rôle de remplacement.
 
 Les profils fournis suivent tous le même plan : mission, expertises, responsabilités, informations nécessaires, méthode de travail, livrables, critères de qualité et limites. Dans la fiche d’un rôle, **Aperçu** affiche les titres, les listes, le gras et le code en ligne ; les autres marques Markdown restent en texte.
 

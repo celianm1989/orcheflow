@@ -51,6 +51,7 @@
           <div class="suggestions" aria-label="Exemples de demande">
             <button type="button" data-prompt="Propose un plan d’implémentation pour cette fonctionnalité : "><strong>Planifier une fonctionnalité</strong><span>Définir les étapes et les critères d’acceptation</span></button>
             <button type="button" data-prompt="Propose une stratégie de tests pour ce changement : "><strong>Préparer une stratégie de tests</strong><span>Prioriser les risques et les cas à couvrir</span></button>
+            <button id="start-guided" type="button" hidden><strong>Construire ma demande pas à pas</strong><span>Répondre à quelques questions selon votre métier et votre mission</span></button>
           </div>
         </section>
         <div id="messages" class="messages" role="log" aria-live="polite"></div>
@@ -58,10 +59,18 @@
       <div class="composer-area">
         <p id="provider-notice" class="notice" role="status" hidden></p>
         <p id="notice" class="notice" role="status" hidden></p>
-        <form id="composer" class="composer">
-          <label id="addressee-field" class="addressee" for="addressee" hidden>S’adresser à <select id="addressee"></select></label>
+        <form id="composer" class="composer" novalidate>
+          <div class="composer-head">
+            <div id="input-modes" class="input-modes" role="group" aria-label="Mode de saisie" hidden>
+              <button id="mode-free" type="button" aria-pressed="true">Libre</button>
+              <button id="mode-guided" type="button" aria-pressed="false">Guidé</button>
+            </div>
+            <label id="addressee-field" class="addressee" for="addressee" hidden>S’adresser à <select id="addressee"></select></label>
+          </div>
+          <fieldset id="prompt-builder" class="builder" aria-label="Demande guidée" hidden></fieldset>
           <label for="message" class="visually-hidden">Votre message à Orcheflow</label>
           <textarea id="message" rows="2" maxlength="8000" placeholder="Écrivez votre message à Orcheflow…"></textarea>
+          <section id="team-advice" class="team-advice" aria-label="Équipe recommandée" hidden></section>
           <div class="composer-actions">
             <span>Ctrl + Entrée pour envoyer</span>
             <button id="stop" type="button" class="stop" hidden>Arrêter</button>
@@ -159,10 +168,12 @@
       <button type="button" data-config-tab="roles">Rôles</button>
       <button type="button" data-config-tab="models">Modèles</button>
       <button type="button" data-config-tab="teams">Équipes</button>
+      <button type="button" data-config-tab="templates">Formulaires</button>
     </nav>
     <p id="config-message" class="notice" role="alert" hidden></p>
     <div id="config-content"></div>
   </dialog>
+  <dialog id="team-advice-dialog" class="dialog config-dialog" aria-labelledby="team-advice-title"></dialog>
   <dialog id="folder-dialog" class="dialog" aria-labelledby="folder-title">
     <form id="folder-form">
       <h2 id="folder-title">Changer de dossier</h2>

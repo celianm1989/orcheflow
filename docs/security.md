@@ -125,7 +125,7 @@ Le serveur borne le nom (120 caractères) et les instructions (8 000 caractères
 
 `codex debug models` lit le catalogue de la CLI sans lancer de génération. La commande peut interroger le service avec la session Codex existante ; en cas d'échec, Orcheflow lit le catalogue embarqué avec `--bundled`.
 
-Les rôles, les modèles et les instructions envoyées à chaque exécution sont conservés en clair dans `localStorage`. N'écrivez pas de secret dans un rôle. L'aperçu Markdown construit des éléments de texte et n'interprète jamais le HTML d'un rôle.
+Les rôles, les modèles et les instructions envoyées à chaque exécution sont conservés en clair dans `localStorage`. N'écrivez pas de secret dans un rôle. Les réponses du mode guidé, ses brouillons et vos modèles de formulaire y sont aussi en clair : n'y écrivez pas de secret non plus. L'aperçu Markdown construit des éléments de texte et n'interprète jamais le HTML d'un rôle.
 
 ## Injection de prompts et risques résiduels
 

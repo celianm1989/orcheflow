@@ -1,3 +1,6 @@
+import { businessRoles } from "./business-roles.js";
+import { professionRoles } from "./profession-roles.js";
+
 /** Rôle proposé à la première ouverture. Le navigateur en garde ensuite sa propre copie, modifiable et supprimable. */
 export interface DefaultRole { id: string; name: string; category: string; description: string; instructions: string }
 
@@ -1668,6 +1671,8 @@ N'invente jamais un fait, un chiffre, un résultat, une citation, un client, une
 Ne publie rien et ne prétends pas l'avoir fait : l'auteur copie le post et le publie lui-même. Ne promets ni portée ni nombre de réactions.
 Ne révèle pas d'information confidentielle et ne cite pas une personne ou une entreprise sans que l'auteur l'ait demandé. Le résultat est un texte remis dans la réponse : ne crée un fichier que si la demande l'exige.
 `),
+  ...businessRoles,
+  ...professionRoles,
   role("assistant-polyvalent", "Assistant polyvalent", "Général", "Traite des demandes variées avec une réponse directe et vérifiable.", `
 ## Mission
 

@@ -297,3 +297,31 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - Un serveur lancé sans Codex, ou sans Claude, confie tous les agents au fournisseur restant. L’interface affichait pourtant le fournisseur configuré. Elle indique désormais le remplacement sous le nom de chaque agent concerné et au-dessus de la saisie, avec la façon de rétablir les deux.
 - Cas rencontré : `ORCHEFLOW_PROVIDERS = "Claude"`, posée pour un essai, restait active dans le terminal. Le serveur la nomme maintenant au démarrage.
 - Vérifications : 234 tests simulés et typecheck réussis, dont un essai de chaque agent de Tech Team vers son fournisseur ; affichage contrôlé dans un navigateur. Aucun appel LLM réel.
+
+## Construire une demande pas à pas — 2 janvier 2027
+
+- La saisie propose un mode Libre et un mode Guidé. `web/prompt-templates.js` définit 25 types de projet ; `web/prompt-model.js` valide les réponses et écrit le prompt sans appel de modèle ; `web/prompt-builder.js` affiche le formulaire, l’aperçu et la gestion des modèles. Aucune dépendance ajoutée.
+- Le prompt obtenu part par le même chemin qu’un message libre. Le serveur ne fait que servir les trois fichiers.
+- Les réponses durables sont reproposées dans le projet. Une valeur reprise des instructions ou de la mémoire n’est pas recopiée, pour suivre leurs modifications.
+- Vérifications : 245 tests simulés, dont 11 nouveaux, et typecheck réussis ; saisie, modification du prompt, envoi, réutilisation, préremplissage, modèles personnels, rechargement et petite largeur essayés dans un navigateur avec des agents simulés. Aucun appel LLM réel.
+- Limites : l’affichage du formulaire n’a pas de test automatisé. L’effet des prompts sur de vrais agents n’a pas été essayé. Un serveur déjà lancé doit être redémarré pour proposer le mode Guidé.
+
+## Recommander une équipe — 2 janvier 2027
+
+- `web/team-recommender.js` tire de la demande des compétences pondérées, classe toutes les équipes et compose au besoin une équipe sur mesure. Le calcul est déterministe, sans appel de modèle. `web/team-advisor.js` affiche le bandeau et la fenêtre de choix.
+- Les compétences (`skills`) relient les rôles, les mots de la demande et les modèles de formulaire, qui portent leurs besoins (`skills`) et leurs mots de reconnaissance (`detect`).
+- Une équipe convient si elle couvre au moins 70 % du besoin et toutes les compétences indispensables. Sinon, une composition est proposée. Aucune équipe ni aucun agent n’est créé ou modifié sans action de l’utilisateur.
+- Les préférences de fournisseur par compétence (`config.skillProviders`) sont vides au départ et ne modifient aucun agent existant.
+- Une équipe choisie dans une conversation indépendante est gardée dans `plannedTeam`, puis associée au projet lors de l’envoi.
+- Vérifications : tests du moteur, 255 tests réussis au total, parcours complet dans le navigateur avec des agents simulés.
+- Limites : l’affichage n’a pas de test automatisé. Aucun essai avec de vrais agents. Un serveur déjà lancé doit être redémarré.
+
+## Assistant multimétier — 2 janvier 2027
+
+- Le mode Guidé demande le domaine, le métier (facultatif), puis la mission. `web/professions.js` relie 13 domaines et leurs métiers à 25 modèles génériques ; aucun métier n’a son propre formulaire.
+- Huit modèles ajoutés : produit, projet, marketing, création artistique, entreprise, recrutement, analyse documentaire, événement. Contenu, LinkedIn, recherche, formation et automatisation ont été complétés.
+- Douze rôles polyvalents (`src/business-roles.ts`), 58 rôles de métier (`src/profession-roles.ts`) et onze équipes ajoutés, soit 95 rôles et 27 équipes. Un métier sans rôle propre est couvert par un rôle existant ; la correspondance est vérifiée dans `src/ui/professions.test.js`. Ils rejoignent une fois les bibliothèques déjà enregistrées, sans toucher aux modifications de l’utilisateur.
+- Les règles de finance, juridique, santé, recrutement et création (`rules`) sont écrites dans chaque demande concernée. Ce sont des consignes, pas un contrôle.
+- Vérifié : typecheck, 22 fichiers de tests sans échec, parcours dans le navigateur avec des agents simulés. Aucun essai avec de vrais agents.
+- Corrigé : dans une fenêtre basse, le formulaire guidé était écrasé et l’aperçu débordait sur le bouton d’envoi. Il garde maintenant une hauteur minimale et la page défile.
+- Équipes proposées mais non créées : Social Media, Human Resources, Market Research, Sales Enablement, Customer Experience, Compliance & Risk, Travel Planning, Product Discovery. Leurs missions utilisent les équipes existantes.

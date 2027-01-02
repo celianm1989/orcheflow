@@ -105,8 +105,10 @@ test("équipes prédéfinies : complètes, avec les rôles de la bibliothèque, 
   const names = (id) => library.teams.find((team) => team.id === id).agents.map(({ name }) => name);
   assert.deepEqual(library.teams.map(({ name }) => name), ["Software Delivery Team", "AI Engineering Team", "Product Strategy Team", "Digital Product Design Team", "Quality Engineering Team",
     "Architecture & Security Team", "Learning Experience Team", "Creative Studio Team", "Technical Documentation Team", "AI Agent Development Team", "Rapid Prototyping Team", "Software Modernization Team",
-    "Full Product Delivery Team", "Technical Advisory Team", "Business Process Automation Team", "Tech Team"]);
-  assert.deepEqual(library.teams.map(({ agents }) => agents.length), [5, 5, 3, 4, 4, 4, 5, 3, 3, 4, 3, 4, 8, 3, 4, 10]);
+    "Full Product Delivery Team", "Technical Advisory Team", "Business Process Automation Team", "Tech Team",
+    "Editorial Team", "Marketing Strategy Team", "Learning Design Team", "Talent Acquisition Team", "Business Strategy Team", "Financial Analysis Team", "Research & Analysis Team", "Legal Research Team",
+    "Operations Excellence Team", "Project Management Team", "Event Planning Team"]);
+  assert.deepEqual(library.teams.map(({ agents }) => agents.length), [5, 5, 3, 4, 4, 4, 5, 3, 3, 4, 3, 4, 8, 3, 4, 10, 4, 4, 5, 4, 5, 4, 4, 3, 4, 3, 5]);
   assert.deepEqual(names("software-delivery"), ["Product Owner", "Technical Lead", "Software Engineer", "Quality Engineer", "Technical Reviewer"]);
   for (const team of library.teams) {
     assert.equal(teamProblem(library, team, team.id), undefined, team.name);
@@ -162,7 +164,7 @@ test("équipes prédéfinies : les anciennes versions sont mises à jour, sauf s
   assert.deepEqual([team("ai-engineering"), team("technical-documentation")], kept);
   assert.ok(team("ai-engineering-team") && team("technical-documentation-team"));
   assert.equal(team("digital-product-design"), undefined);
-  assert.equal(library.teams.length, 7 + 2 + 8);
+  assert.equal(library.teams.length, 7 + 2 + 19);
   const before = structuredClone(library);
   assert.equal(refreshDefaultTeams(library, defaultTeams, config, now, newId), false);
   assert.deepEqual(library, before);

@@ -32,6 +32,12 @@ const assets = new Map([
   ["/ui.css", ["ui.css", "text/css"]],
   ["/ui.js", ["ui.js", "text/javascript"]],
   ["/conversation-store.js", ["conversation-store.js", "text/javascript"]],
+  ["/prompt-builder.js", ["prompt-builder.js", "text/javascript"]],
+  ["/prompt-model.js", ["prompt-model.js", "text/javascript"]],
+  ["/prompt-templates.js", ["prompt-templates.js", "text/javascript"]],
+  ["/professions.js", ["professions.js", "text/javascript"]],
+  ["/team-recommender.js", ["team-recommender.js", "text/javascript"]],
+  ["/team-advisor.js", ["team-advisor.js", "text/javascript"]],
 ]);
 
 export function readProjects(raw: string | undefined, defaultRoot: string): UiProject[] {

@@ -194,7 +194,7 @@ export function parseMarkdown(text) {
   return blocks;
 }
 
-const fold = (text) => String(text ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
+export const fold = (text) => String(text ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/\s+/g, " ").trim();
 
 /** Recherche sans accents ni casse : chaque mot doit figurer dans le texte. */
 export function matchesSearch(query, ...texts) {
@@ -219,7 +219,7 @@ export function roleProblem(config, values, id) {
 }
 
 /** Premier nom libre parmi `items`. `suffix` reçoit le numéro de l'essai. */
-function freeName(items, name, max, suffix) {
+export function freeName(items, name, max, suffix) {
   const taken = new Set(items.map((item) => fold(item.name)));
   const base = name.slice(0, max - 14);
   for (let index = 1; ; index++) if (!taken.has(fold(base + suffix(index)))) return base + suffix(index);
