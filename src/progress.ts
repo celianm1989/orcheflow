@@ -4,7 +4,7 @@ import type { AgentRetry } from "./connection-retry.js";
 import type { ErrorCode, Provider } from "./errors.js";
 import type { CheckStep } from "./project-checks.js";
 import { redact } from "./redact.js";
-import type { AgentRef, TeamEvent } from "./team.js";
+import type { AgentRef, TeamEvent, TeamStop } from "./team.js";
 import { labelOf } from "./team-plan.js";
 
 export type ProgressKind = "info" | "step" | "handoff" | "file" | "success" | "warning" | "error";
@@ -287,6 +287,11 @@ export function createNarrator(language: "fr" | "en", emit: (message: ProgressMe
       case "team.synthesis":
       case "team.agent-failed": team(record); return;
       case "result":
+        if (record.result && "stop" in record.result && (record.result.stop as TeamStop).reason !== "done") {
+          const { reason, text } = record.result.stop as TeamStop;
+          say(reason === "manual-checks" ? "success" : "warning", `${t("Arrêt : ", "Stopped: ")}${text}`);
+          return;
+        }
         if (record.result && "status" in record.result && record.result.status === "partial") { say("warning", t("La réponse est prête, mais des points obligatoires ne sont pas satisfaits. Elle les signale.", "The answer is ready, but some required points are not met. It lists them.")); return; }
         say("success", t("La réponse finale est prête.", "The final answer is ready.")); return;
       case "error": failure(record.diagnostic); return;

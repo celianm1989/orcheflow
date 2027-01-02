@@ -58,7 +58,7 @@ export interface Session {
   refused: boolean;
   /** Appels d'agents, reprises comprises. */
   calls: number;
-  result?: Pick<TeamResult, "status" | "delivery" | "final" | "limitations" | "correctionCycles">;
+  result?: Pick<TeamResult, "status" | "delivery" | "final" | "limitations" | "correctionCycles"> & { /** Absent des sessions antérieures. */ stop?: TeamResult["stop"] };
   /** Message public. Jamais la cause d'origine. */
   error?: string;
 }

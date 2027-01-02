@@ -325,3 +325,10 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - Vérifié : typecheck, 22 fichiers de tests sans échec, parcours dans le navigateur avec des agents simulés. Aucun essai avec de vrais agents.
 - Corrigé : dans une fenêtre basse, le formulaire guidé était écrasé et l’aperçu débordait sur le bouton d’envoi. Il garde maintenant une hauteur minimale et la page défile.
 - Une mission peut désigner une équipe spécialisée (`team` dans `web/professions.js`). Elle passe devant les autres si elle couvre l’essentiel du besoin.
+
+## Point d’étape et definition of done — 2 janvier 2027
+
+- `runStatus` (`web/conversation-store.js`) calcule ce qui est fait, ce qui reste et la raison de l’arrêt ; `web/ui.js` l’affiche en permanence. Le résultat porte `stop` (raison et phrase publique), enregistré dans la session et affiché aussi dans le terminal.
+- Constat sur une demande réelle : 19 éléments sur 22 satisfaits, trois restant « partiels » faute d’un contrôle humain. Chaque reprise les confiait de nouveau à un agent. Un agent peut maintenant les déclarer `manualCheck` : ils ne sont ni repris, ni présentés comme satisfaits.
+- Les cycles de correction vont par défaut jusqu’à la definition of done, dans la limite du plafond d’appels, porté à 30 au plus (10 par défaut).
+- Vérifié avec des agents simulés, dans les tests et le navigateur. Limites : l’usage de `manualCheck` par de vrais agents n’a pas été essayé ; l’affichage n’a pas de test automatisé ; un serveur déjà lancé doit être redémarré.

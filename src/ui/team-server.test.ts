@@ -126,7 +126,7 @@ test("UI équipe : une configuration invalide est refusée avant tout appel", as
   const { calls, post } = await start(t, done);
   for (const change of [
     { agents: [] }, { agents: undefined }, { agents: [{ ...agents[0], provider: "Autre" }] }, { agents: [agents[0], agents[0]] }, { agents: [{ ...agents[0], model: "--flag" }] },
-    { agents: [{ ...agents[0], role: undefined }] }, { targetAgentId: "absent" }, { maxCalls: 13 }, { maxCycles: 4 },
+    { agents: [{ ...agents[0], role: undefined }] }, { targetAgentId: "absent" }, { maxCalls: 31 }, { maxCycles: 31 },
     { allowCodexWrite: true }, { allowProductWrite: true }, { permissions: { write: "oui" } }, { permissions: null }, { resume: {} },
   ]) assert.equal((await post("/api/run", { ...body, ...change })).status, 400, JSON.stringify(change));
   assert.equal(calls.length, 0);

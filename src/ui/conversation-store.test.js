@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  CONVERSATION_STORAGE_KEY, addConsoleEntry, cliAction, consoleLine, elapsedText, SPACE_STORAGE_KEY, applySession, canResume, sessionIdOf, sessionTurns, loadConversations, loadSpaces, memoryTemplate, plainTitle, referenceProblem,
+  CONVERSATION_STORAGE_KEY, addConsoleEntry, cliAction, consoleLine, elapsedText, SPACE_STORAGE_KEY, applySession, boundedRun, canResume, runStatus, sessionIdOf, sessionTurns, loadConversations, loadSpaces, memoryTemplate, plainTitle, referenceProblem,
   rememberRun, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns,
 } from "../../web/conversation-store.js";
 
@@ -141,4 +141,24 @@ test("suivi : nomme l’activité d’après les événements des CLI, sans inve
   assert.deepEqual(["item.completed:reasoning", "item.started:command_execution", "item.completed:command_execution", "item.completed:file_change", "assistant", "user", "system:init", "turn.started", "inconnu"].map(cliAction),
     ["Réflexion", "Commande lancée", "Résultat de commande reçu", "Modification de fichiers", "Message du modèle reçu", "Résultat d’outil transmis au modèle", "Session ouverte, attente du modèle", undefined, undefined]);
   assert.deepEqual([-5, 59_000, 61_000].map(elapsedText), ["0 s", "59 s", "1 min 1 s"]);
+});
+
+test("point d'étape : ce qui est fait, ce qui reste, les contrôles de l'utilisateur et la raison de l'arrêt", () => {
+  const items = [{ id: "E1", status: "met" }, { id: "E2", status: "in-progress" }, { id: "E3", status: "partial", manualCheck: "Regarder" }];
+  const ids = (list) => list.map(({ id }) => id);
+  const running = runStatus({ state: "running", team: { items } });
+  assert.deepEqual([running.done, running.total, ids(running.remaining), ids(running.manual), running.reason], [1, 3, ["E2"], ["E3"], undefined]);
+  const manual = { mode: "team", sessionId: "s", state: "partial", team: { requestKind: "build", items }, result: { status: "partial", stop: { reason: "manual-checks", text: "À vous." } } };
+  assert.deepEqual([runStatus(manual).kind, runStatus(manual).reason, canResume(manual)], ["manual-checks", "À vous.", false]);
+  const limited = { ...manual, result: { status: "partial", stop: { reason: "call-limit", text: "Plafond." } } };
+  assert.deepEqual([runStatus(limited).kind, canResume(limited)], ["stopped", true]);
+  assert.equal(runStatus({ state: "interrupted", team: { items }, error: "Interruption demandée." }).reason, "Interruption demandée.");
+  // Une exécution antérieure n'a pas enregistré sa raison : ses limites la donnent, sinon le manque est dit.
+  assert.equal(runStatus({ state: "partial", team: { items }, result: { status: "partial", limitations: ["Plafond de 10 appels atteint."] } }).reason, "Plafond de 10 appels atteint.");
+  assert.match(runStatus({ state: "partial", team: { items } }).reason, /pas été enregistrée/);
+});
+
+test("limites : un serveur qui n'a pas redémarré reçoit des valeurs qu'il accepte", () => {
+  assert.deepEqual(boundedRun(30, 30, undefined), { maxCalls: 12, maxCycles: 3 });
+  assert.deepEqual(boundedRun(30, 30, { maxCalls: 30, untilDone: 30 }), { maxCalls: 30, maxCycles: 30 });
 });

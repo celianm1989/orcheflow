@@ -18,7 +18,7 @@ import type { Connect, WorkProject } from "../agent-link.js";
 import { acquireProjectLock, busyMessage, projectKey, type ProjectLock } from "../project-lock.js";
 import { createSessionStore, proposalView, SessionBusy, sessionSummary, SessionUnavailable, sessionView, type SessionStore } from "../session-store.js";
 import { runTeamSession } from "../team-session.js";
-import { parsePermissions, parseResume, parseTeam } from "../team-plan.js";
+import { parsePermissions, parseResume, parseTeam, runLimits } from "../team-plan.js";
 import { createNarrator, detectLanguage, type NarratedRecord } from "../progress.js";
 
 export type UiProject = WorkProject;
@@ -99,9 +99,9 @@ async function readRequest(request: IncomingMessage) {
   if (data.mode !== "team") throw new InvalidRequest(400, "Ce mode de collaboration n’existe plus. Rechargez la page, puis renvoyez votre demande à l’équipe du projet.");
   const agents = parseTeam(data.agents, data.teams);
   if (!agents) throw new InvalidRequest(400, "Équipe invalide : chaque agent doit avoir un nom, un fournisseur, un modèle et un rôle valides.");
-  if (typeof data.maxCalls !== "number" || !Number.isInteger(data.maxCalls) || data.maxCalls < 2 || data.maxCalls > 12 ||
-      typeof data.maxCycles !== "number" || !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > 3) {
-    throw new InvalidRequest(400, "Une équipe exige de 2 à 12 appels et de 0 à 3 cycles de correction.");
+  if (typeof data.maxCalls !== "number" || !Number.isInteger(data.maxCalls) || data.maxCalls < runLimits.minCalls || data.maxCalls > runLimits.maxCalls ||
+      typeof data.maxCycles !== "number" || !Number.isInteger(data.maxCycles) || data.maxCycles < 0 || data.maxCycles > runLimits.untilDone) {
+    throw new InvalidRequest(400, `Une équipe exige de ${runLimits.minCalls} à ${runLimits.maxCalls} appels et de 0 à ${runLimits.untilDone} cycles de correction.`);
   }
   const permissions = parsePermissions(data.permissions);
   // Ces accords des anciens modes ne valent pas pour une équipe : ils sont refusés, pas ignorés.
@@ -252,7 +252,7 @@ export function createUiServer(configuredProjects: readonly UiProject[], connect
         }
         if (url.pathname === "/api/projects") {
           json(response, 200, {
-            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, defaultTeams, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true, supportsSessions: true, availableProviders: available,
+            demo, sensitiveNames: sensitiveName.source, canPickFolder: Boolean(pickFolder), defaultRoles, defaultTeams, modelPattern: modelPattern.source, canListModels: Boolean(listCodexModels), supportsTeams: true, supportsPermissions: true, supportsSessions: true, runLimits, availableProviders: available,
             projects: projects.map(({ id, name, root }) => ({ id, name, root })),
           });
           return;

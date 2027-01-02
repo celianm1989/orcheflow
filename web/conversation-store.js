@@ -524,6 +524,24 @@ export function applySession(turn, session) {
   return turn;
 }
 
+const finishedItem = ({ status }) => ["answered", "met", "not-applicable"].includes(status);
+/** Où en est une demande : ce qui est fait, ce qui reste, ce que l'utilisateur doit contrôler et pourquoi l'exécution s'est arrêtée. */
+export function runStatus(turn) {
+  const items = turn.result?.items ?? turn.team?.items ?? [];
+  const open = items.filter((item) => !finishedItem(item));
+  const status = { total: items.length, done: items.length - open.length, remaining: open.filter(({ manualCheck }) => !manualCheck), manual: open.filter(({ manualCheck }) => manualCheck) };
+  if (turn.state === "running") return status;
+  const { result, error } = turn;
+  const kind = error ? "stopped" : result?.stop ? ["done", "manual-checks"].includes(result.stop.reason) ? result.stop.reason : "stopped" : result?.status === "succeeded" ? "done" : "stopped";
+  const reason = error || result?.stop?.text
+    // Les exécutions antérieures n'enregistraient pas la raison : leurs limites sont ce qui s'en approche le plus.
+    || (kind === "done" ? "Tous les éléments demandés sont traités." : result?.limitations?.length ? result.limitations.join(" ") : "La raison de cet arrêt n’a pas été enregistrée.");
+  return { ...status, kind, reason };
+}
+
+/** Réglages que le serveur en cours accepte. Un serveur démarré avant une mise à jour garde les anciennes limites. */
+export const boundedRun = (calls, cycles, limits) => ({ maxCalls: Math.min(calls, limits?.maxCalls ?? 12), maxCycles: Math.min(cycles, limits?.untilDone ?? 3) });
+
 /** Ce que fait un agent, d'après le nom d'un événement de sa CLI. Rien si le nom n'apprend rien. */
 export function cliAction(name) {
   if (/reasoning/.test(name)) return "Réflexion";
@@ -555,6 +573,8 @@ export function elapsedText(ms) {
 
 /** Une réalisation inachevée se reprend à partir de ses éléments, sans nouvelle analyse. */
 export function canResume(turn) {
+  // Ce qui reste revient à l'utilisateur : aucun agent ne peut avancer.
+  if (turn?.result?.stop?.reason === "manual-checks") return false;
   // Une session enregistrée se reprend même si l'arrêt a précédé la fin de l'analyse.
   if (turn?.mode === "team" && turn.sessionId && ["interrupted", "failed"].includes(turn.state) && !turn.projectLockRetained && !turn.result?.proposal?.refused) return true;
   return turn?.mode === "team" && turn.state !== "running" && !turn.projectLockRetained && ["build", "mixed", "bugfix"].includes(turn.team?.requestKind) &&

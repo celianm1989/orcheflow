@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { DialogueQuestion } from "./dialogue.js";
-import type { Provider } from "./errors.js";
+import { OrcheflowError, type Provider } from "./errors.js";
 import { launchGuide } from "./launch-guide.js";
 import { checkStartup, findProductRoot, installAdvice, installDependencies, runProjectChecks, type ProjectCheck } from "./project-checks.js";
 import { runTeam, type TeamEvent, type TeamInput, type TeamOptions } from "./team.js";
@@ -278,4 +278,71 @@ test("checks projet : ignore proprement un projet sans package.json", async (t) 
   const root = mkdtempSync(join(tmpdir(), "orcheflow-no-manifest-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   assert.deepEqual(await runProjectChecks(root), []);
+});
+
+const solo = { ...plan, missions: [plan.missions[0]] };
+test("definition of done : un contrôle réservé à l'utilisateur arrête l'équipe sans être présenté comme acquis", async (t) => {
+  const root = workspace(t);
+  const { run, calls } = deliver(root, { permissions: all, agents: [dev], maxCalls: 30, maxCycles: 30 }, (call, count) => {
+    if (count === 1) return solo;
+    if (call.access !== "workspace-write") return "Fin.";
+    put(root, { "package.json": manifest, "a.js": String(count) });
+    const value = report("met");
+    return { ...value, items: value.items.map((entry) => entry.id === "E2" ? { ...entry, status: "partial", manualCheck: "Regarder le rendu à l’écran." } : entry) };
+  });
+  const result = await run;
+  assert.equal(calls.filter(({ access }) => access === "workspace-write").length, 1);
+  assert.deepEqual([result.stop.reason, result.status, result.delivery, result.items[1].status], ["manual-checks", "partial", "verified", "partial"]);
+  assert.match(result.final, /à contrôler par vous : Regarder le rendu/);
+  const resume = parseResume(JSON.parse(JSON.stringify(result)), [dev])!;
+  assert.equal(resume.items[1].manualCheck, "Regarder le rendu à l’écran.");
+  assert.equal(resume.items[1].status, "partial");
+});
+
+test("definition of done : les corrections continuent tant qu'elles avancent, puis l'arrêt est « terminé »", async (t) => {
+  const root = workspace(t);
+  const many = ["E1", "E2", "E3", "E4", "E5"].map((id) => ({ id, type: "feature", text: `Fonction ${id}` }));
+  const { run, events } = deliver(root, { permissions: all, agents: [dev], maxCalls: 30, maxCycles: 30 }, (call, count) => {
+    if (count === 1) return { requestKind: "build", items: many, missions: [{ ...plan.missions[0], items: many.map(({ id }) => id) }] };
+    if (call.access !== "workspace-write") return "Fin.";
+    put(root, { "package.json": manifest, "a.js": String(count) });
+    return { ...report("met"), items: call.context.mission.items.map((id: string, index: number) => ({ id, status: index ? "unmet" : "met", evidence: "x" })) };
+  });
+  const result = await run;
+  assert.deepEqual([result.stop.reason, result.status, result.correctionCycles], ["done", "succeeded", 4]);
+  const budget = events.filter((event) => event.type === "team.budget");
+  assert.deepEqual(budget.at(-1), { type: "team.budget", calls: result.calls, maxCalls: 30, correctionCycles: 4 });
+});
+
+test("arrêt : chaque limite donne sa raison, et un contrôle manuel ne cache pas un échec", async (t) => {
+  const stopped = async (input: Partial<TeamInput>, options = {}, manualCheck = false) => {
+    const root = workspace(t);
+    const { run } = deliver(root, { permissions: all, agents: [dev], ...input }, (call, count) => {
+      if (count === 1) return solo;
+      if (call.access !== "workspace-write") return "Fin.";
+      put(root, { "package.json": manifest, "a.js": String(count) });
+      const value = report(manualCheck ? "partial" : "unmet");
+      return manualCheck ? { ...value, items: value.items.map((entry) => ({ ...entry, manualCheck: "Regarder." })) } : value;
+    }, options);
+    return (await run).stop;
+  };
+  assert.equal((await stopped({ maxCalls: 3 })).reason, "call-limit");
+  assert.equal((await stopped({ maxCycles: 0 })).reason, "cycle-limit");
+  assert.equal((await stopped({ maxCalls: 30, maxCycles: 30 })).reason, "no-progress");
+  assert.equal((await stopped({ maxCalls: 30, maxCycles: 30 }, { checkProject: async () => [check("test", "failed")] }, true)).reason, "no-progress");
+  assert.equal((await stopped({ permissions: none }, { answers: [2] })).reason, "no-permission");
+});
+
+test("arrêt : une écriture interrompue est expliquée sans cause brute", async (t) => {
+  const root = workspace(t);
+  const { run } = deliver(root, { permissions: all, agents: [dev] }, (call, count) => {
+    if (count === 1) return solo;
+    if (call.access !== "workspace-write") return "Fin.";
+    put(root, { "a.js": "début" });
+    throw new OrcheflowError("AGENT_TIMEOUT", { provider: "Claude", timeoutMs: 600_000, cause: new Error("SECRET") });
+  });
+  const { stop } = await run;
+  assert.equal(stop.reason, "agent-failed");
+  assert.match(stop.text, /AGENT_TIMEOUT[\s\S]*Reprendre le travail/);
+  assert.doesNotMatch(stop.text, /SECRET/);
 });

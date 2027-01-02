@@ -152,12 +152,16 @@ Les agents participants sont disponibles, pas tous appelés : celui qui analyse 
 1. Un agent analyse la demande. Orcheflow en tire une liste d’éléments : objectifs, questions, exigences, contraintes, interdictions, conditions, attentes, préférences et livrables. Une question écrite avec un point d’interrogation est ajoutée même si l’agent l’oublie. Une demande simple s’arrête à ce premier appel.
 2. Les missions s’exécutent l’une après l’autre, selon leurs dépendances. Chaque agent reçoit son profil, les éléments qui le concernent, les contraintes et les résultats dont il dépend.
 3. Une décision nécessaire ou un conflit entre exigences donne une question, avec son contexte et la conséquence de chaque choix. Seules les missions qui en dépendent attendent.
-4. Les éléments non satisfaits sont repris, dans la limite des cycles de correction et du plafond d’appels. Orcheflow s’arrête si une reprise n’améliore rien.
+4. Les éléments non satisfaits sont repris jusqu’à la definition of done : tout ce qui était demandé est fait et vérifié. Le plafond d’appels et, si vous en choisissez un, le nombre de cycles de correction bornent ce travail. Orcheflow s’arrête aussi si une reprise n’améliore rien.
 5. Une réponse finale réunit les résultats. Orcheflow y ajoute lui-même les points non satisfaits et les limites. La demande est alors **partiellement satisfaite**.
 
-**Suivi de la demande** donne le statut de chaque élément. « Contrôlé par » désigne un autre agent que l’auteur du travail. « Selon » désigne l’auteur lui-même : c’est une déclaration, pas une vérification.
+Le **point d’étape** reste visible sous les messages. Pendant le travail, il montre la tâche en cours, les éléments terminés, les appels utilisés, ce qui reste à faire et les étapes suivantes. À l’arrêt, il en donne la raison : travail terminé, plafond ou cycles atteints, absence de progrès, échec d’un agent, permission manquante, vérification impossible ou interruption. Une exécution antérieure à cette version affiche ses limites enregistrées.
 
-Le plafond est de 10 appels par défaut, et de 12 au plus. Une recherche dans le projet compte comme un appel.
+**À contrôler par vous** réunit ce qu’aucun agent ne peut confirmer, comme un rendu visuel ou un lecteur d’écran, avec le contrôle à faire. L’équipe ne reprend plus ces éléments et ne les présente pas comme satisfaits. Si votre contrôle révèle un défaut, décrivez-le dans un nouveau message. C’est l’agent qui classe un élément ainsi : son jugement peut être discuté.
+
+**Détail des éléments** donne le statut de chaque élément. « Contrôlé par » désigne un autre agent que l’auteur du travail. « Selon » désigne l’auteur lui-même : c’est une déclaration, pas une vérification.
+
+Le plafond est de 10 appels par défaut, et de 30 au plus. Une recherche dans le projet compte comme un appel.
 
 ### Signaler et corriger un bug
 
@@ -291,7 +295,7 @@ Les **consoles Codex et Claude** se trouvent dans le suivi de chaque demande, so
 
 Une ligne répétée à la suite est comptée (×3). Le contenu des commandes n’est pas affiché. Sous chaque agent, **Debug** détaille l’appel : démarrage du processus, accès, délai, taille du prompt, événements de la CLI, absence de sortie par tranches de 30 secondes, reconnexions, leur cause classée et le code HTTP éventuel, motif d’arrêt et code de fermeture. **Copier le diagnostic** copie les consoles et le debug de cette exécution. Seuls des mesures et des libellés connus y figurent, jamais les prompts, réponses ou messages d’erreur bruts.
 
-Les cycles de correction se choisissent entre 0 et 3 (2 par défaut). Les scripts npm sont du code du projet et s’exécutent sous votre compte Windows : n’autorisez leur lancement que dans un dossier de confiance.
+Les cycles de correction se choisissent entre 0 et 3, ou **Jusqu’à la definition of done** (par défaut). Dans ce cas, seuls le plafond d’appels et l’absence de progrès arrêtent les corrections. Les scripts npm sont du code du projet et s’exécutent sous votre compte Windows : n’autorisez leur lancement que dans un dossier de confiance.
 
 Chaque appel d’agent dispose de 10 minutes. Au dépassement, l’appel est relancé seulement s’il n’a pas commencé à modifier le projet. Sinon, l’exécution s’arrête et les fichiers déjà modifiés restent en place. Pour changer le délai des appels avec écriture, par exemple à 15 minutes, définissez la variable avant de démarrer le serveur. Une valeur invalide empêche son démarrage.
 

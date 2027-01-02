@@ -12,7 +12,7 @@ import type { ProjectCheck } from "./project-checks.js";
 import { acquireProjectLock, busyMessage, projectKey } from "./project-lock.js";
 import { createSessionStore, SessionBusy, sessionView, SessionUnavailable, type Decision, type Session, type SessionContext, type SessionMission, type SessionState } from "./session-store.js";
 import { isResumable, runTeamSession } from "./team-session.js";
-import type { TeamAgent, TeamPermissions } from "./team-plan.js";
+import { runLimits, type TeamAgent, type TeamPermissions } from "./team-plan.js";
 
 const command = "npm.cmd run team --";
 const usage = `Mode Équipe dans le terminal. Les sessions sont communes avec l’interface web.
@@ -35,8 +35,8 @@ Options :
   --project <dossier>     Projet concerné. Par défaut, le dossier courant.
   --all                   Avec list : tous les projets. Avec apply : tous les fichiers.
   --provider <nom>        Avec start : claude ou codex.
-  --max-calls <2 à 12>    Plafond d’appels. 10 par défaut.
-  --max-cycles <0 à 3>    Cycles de correction. 2 par défaut.`;
+  --max-calls <2 à 30>    Plafond d’appels. 10 par défaut.
+  --max-cycles <0 à 30>   Cycles de correction. Par défaut, jusqu’à la definition of done, dans la limite du plafond d’appels.`;
 
 class UsageError extends Error {}
 
@@ -168,6 +168,7 @@ function printSession(session: Session): void {
     for (const { question, answer } of session.decisions) print(`  ${oneLine(question, 160)} → ${answer}`);
   }
   if (view.result?.final) print(`\nRésultat\n${indent(view.result.final)}`);
+  if (session.result?.stop) print(`\nArrêt : ${session.result.stop.text}`);
   if (session.error) print(`\nArrêt : ${session.error}`);
   print("\nVérifications");
   printChecks(session, false);
@@ -279,8 +280,8 @@ async function run(args: string[]): Promise<number> {
       if (!message || message.length > 8000) throw new UsageError(`Indiquez une demande de 8 000 caractères au plus : ${command} start "Votre demande"`);
       const wanted = values.provider?.toLowerCase();
       if (wanted !== undefined && wanted !== "claude" && wanted !== "codex") throw new UsageError("--provider accepte claude ou codex.");
-      const maxCalls = wholeNumber(values["max-calls"], 10, 2, 12, "--max-calls");
-      const maxCycles = wholeNumber(values["max-cycles"], 2, 0, 3, "--max-cycles");
+      const maxCalls = wholeNumber(values["max-calls"], 10, runLimits.minCalls, runLimits.maxCalls, "--max-calls");
+      const maxCycles = wholeNumber(values["max-cycles"], runLimits.untilDone, 0, runLimits.untilDone, "--max-cycles");
       const root = findProject(values.project);
       return execute(root, undefined, async (available) => {
         const provider: Provider = wanted === "claude" ? "Claude" : wanted === "codex" ? "Codex" : available[0];
@@ -300,8 +301,8 @@ async function run(args: string[]): Promise<number> {
         const session = await store.read(known.id);
         if (!session || session.refused || session.state === "completed") throw new SessionUnavailable("Cette session vient de changer. Consultez-la avant de la reprendre.");
         session.permissions = await store.permissions(session.project.root) ?? { write: false, commands: false, install: false };
-        session.maxCalls = wholeNumber(values["max-calls"], session.maxCalls, 2, 12, "--max-calls");
-        session.maxCycles = wholeNumber(values["max-cycles"], session.maxCycles, 0, 3, "--max-cycles");
+        session.maxCalls = wholeNumber(values["max-calls"], session.maxCalls, runLimits.minCalls, runLimits.maxCalls, "--max-calls");
+        session.maxCycles = wholeNumber(values["max-cycles"], session.maxCycles, 0, runLimits.untilDone, "--max-cycles");
         return { session, context: await store.readContext(known.id) };
       });
     }

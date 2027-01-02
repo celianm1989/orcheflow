@@ -21,6 +21,9 @@ export interface TeamAgent {
   team?: AgentTeam;
 }
 
+/** Limites d'une exécution. `untilDone` cycles : seuls le plafond d'appels et l'absence de progrès arrêtent alors les corrections. */
+export const runLimits = { minCalls: 2, maxCalls: 30, untilDone: 30 };
+
 /** Le nombre d'agents n'est pas limité : seule la taille de la requête l'est. */
 export const teamLimits = { name: 60, description: 300, mission: 600, instructions: 4_000, deliverables: 1_000, successCriteria: 1_000 };
 
@@ -45,6 +48,8 @@ export interface TeamItem {
   agentId?: string;
   evidence?: string;
   note?: string;
+  /** Travail fini selon l'agent : ce que seul l'utilisateur peut encore contrôler. L'élément n'est pas satisfait pour autant. */
+  manualCheck?: string;
   /** Constaté par un agent qui n'a pas réalisé le travail. */
   verified?: boolean;
   stage?: ItemStage;
@@ -85,7 +90,7 @@ export interface TeamMission {
 }
 
 export type TeamQuestion = Omit<DialogueQuestion, "id"> & { blocks: string[]; conflict?: string[] };
-export interface ItemReport { id: string; status: ItemStatus; evidence: string }
+export interface ItemReport { id: string; status: ItemStatus; evidence: string; manualCheck?: string }
 export interface TeamPlan {
   items: TeamItem[];
   missions: TeamMission[];
@@ -207,7 +212,7 @@ export function parseJsonObject(raw: string): Record<string, unknown> | undefine
 const statuses = ["todo", "answered", "met", "partial", "unmet", "blocked", "not-applicable"];
 export function parseReports(value: unknown): ItemReport[] {
   return list(value).flatMap((item) => isRecord(item) && typeof item.id === "string" && statuses.includes(String(item.status))
-    ? [{ id: item.id, status: item.status as ItemStatus, evidence: text(item.evidence, 1_000) }] : []);
+    ? [{ id: item.id, status: item.status as ItemStatus, evidence: text(item.evidence, 1_000), ...(text(item.manualCheck, 600) ? { manualCheck: text(item.manualCheck, 600) } : {}) }] : []);
 }
 
 /** Les options peuvent porter leur conséquence. Le libellé seul est renvoyé au serveur avec la réponse. */
@@ -404,12 +409,14 @@ export function parseResume(value: unknown, agents: readonly TeamAgent[]): TeamR
     const type = itemTypes.find((candidate) => candidate === item.type);
     const content = text(item.text, 600);
     if (!id || !type || !content || items.some((other) => other.id === id)) return;
-    const done = resumable.includes(String(item.status));
+    // Un contrôle qui revient à l'utilisateur n'est pas un travail à refaire.
+    const manualCheck = item.status === "partial" ? text(item.manualCheck, 600) : "";
+    const done = resumable.includes(String(item.status)) || Boolean(manualCheck);
     const agentId = known(item.agentId);
     const requestedAgentId = known(item.requestedAgentId);
     items.push({ id, type, text: content, required: item.required !== false, status: done ? item.status as ItemStatus : "todo",
       evidence: text(item.evidence, 1_000) || undefined, note: done ? undefined : text(item.note, 600) || undefined,
-      ...(done && item.verified === true ? { verified: true } : {}), ...(agentId ? { agentId } : {}), ...(requestedAgentId ? { requestedAgentId } : {}) });
+      ...(manualCheck ? { manualCheck } : {}), ...(done && item.verified === true ? { verified: true } : {}), ...(agentId ? { agentId } : {}), ...(requestedAgentId ? { requestedAgentId } : {}) });
   }
   // Des chemins relatifs, sans remontée : ils désignent le produit dans le dossier de travail.
   const changedFiles = strings(value.changedFiles).slice(0, 500);

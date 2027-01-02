@@ -96,13 +96,13 @@
         <label class="mode-label" for="max-calls">Plafond d’appels (sécurité)</label>
         <select id="max-calls">
           <option value="4">4 appels</option><option value="6">6 appels</option>
-          <option value="8">8 appels</option><option value="10" selected>10 appels</option><option value="12">12 appels</option>
+          <option value="8">8 appels</option><option value="10" selected>10 appels</option><option value="12">12 appels</option><option value="20">20 appels</option><option value="30">30 appels</option>
         </select>
-        <p class="role-brief">Orcheflow s’arrête dès que les critères sont satisfaits. Le plafond évite les boucles et limite les appels.</p>
+        <p class="role-brief">Orcheflow s’arrête dès que tout est fait et vérifié. Le plafond limite les appels. Pour un projet complet, 20 ou 30 évitent des reprises à la main.</p>
       </div>
       <div id="max-cycles-setting">
         <label class="mode-label" for="max-cycles">Cycles de correction maximum</label>
-        <select id="max-cycles"><option value="0">0 · aucun cycle</option><option value="1">1 cycle</option><option value="2" selected>2 cycles</option><option value="3">3 cycles</option></select>
+        <select id="max-cycles"><option value="0">0 · aucun cycle</option><option value="1">1 cycle</option><option value="2">2 cycles</option><option value="3">3 cycles</option><option value="30" selected>Jusqu’à la definition of done</option></select>
         <p class="role-brief">Après une écriture autorisée, Orcheflow exécute les scripts npm test, typecheck et build du projet. Il peut aussi installer les dépendances et vérifier le démarrage, selon les permissions du projet.</p>
       </div>
       <section class="activity">

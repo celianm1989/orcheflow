@@ -1,6 +1,6 @@
 import {
   actualProvider, agentColors, agentCopyName, agentProblem, associateTeam, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createLibrary, createTeam, defaultTeamOf, dissociateTeam, loadLibrary, migrateTeams, participantsOf,
-  refreshDefaultTeams, saveLibrary, searchOptions, selectedTeams, teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
+  refreshDefaultTeams, saveLibrary, searchOptions, selectedTeams, teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, applySession, boundedRun, canResume, runStatus, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
   addConsoleEntry, cliAction, consoleLine, elapsedText,
   chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions, sameFolder,
   migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage,
@@ -17,7 +17,7 @@ const maxCycles = byId("max-cycles");
 const addressee = byId("addressee");
 const settingControls = { maxCalls, maxCycles };
 /** Un bug passe par l'analyse, la reproduction, la correction et la revue, avec quelques recherches : 6 appels n'y suffisent pas. */
-const builtinSettings = { maxCalls: "10", maxCycles: "2" };
+const builtinSettings = { maxCalls: "10", maxCycles: "30" };
 let storage;
 try { storage = window.localStorage; } catch { storage = undefined; }
 let conversations = storage ? loadConversations(storage) : [];
@@ -36,6 +36,7 @@ let activeSpace; // Projet dont l'accueil est affiché, sans conversation active
 let homeChoice = {}; // Équipes et participants choisis sur cet accueil, pour la conversation que l'envoi créera.
 let sensitiveNames; // Absent si le serveur en cours d'exécution ne connaît pas encore les projets.
 let activeRequest;
+let runLimits; // Absent si le serveur en cours d'exécution date d'avant ces limites.
 let supportsSessions = false; // Faux si le serveur en cours d'exécution ne conserve pas encore les sessions.
 let storedSessions = []; // Sessions enregistrées par Orcheflow, commencées ici ou dans un terminal.
 let availableProviders; // Absent si le serveur en cours d'exécution ne l'indique pas.
@@ -524,7 +525,7 @@ function progressTitle(turn) {
 function liveLines(turn) {
   if (turn.remote) return ["Travail en cours dans une autre fenêtre."];
   const { task, since, provider, action, lastAt, startedAt, waiting } = liveStates.get(turn) ?? {};
-  if (waiting === "answer") return ["Le travail reprendra après votre réponse à la question ci-dessous."];
+  if (waiting === "answer") return ["Le travail reprendra dès que vous aurez répondu à la question posée dans ce fil."];
   if (waiting) return [waiting];
   const lines = [task ? `${task} · depuis ${elapsedText(Date.now() - since)}` : "Préparation de la demande…"];
   if (provider) {
@@ -627,6 +628,67 @@ function createProgressView(turn) {
   } };
 }
 
+const statusViews = new WeakMap();
+/** Point d'étape toujours visible : tâche en cours, avancement, reste à faire et, à la fin, raison de l'arrêt. */
+function createStatusView(turn) {
+  const block = node("section", undefined, "run-status");
+  block.setAttribute("aria-label", "Avancement de la demande");
+  const title = node("h3");
+  const now = node("div", undefined, "run-status-now");
+  const reason = node("p", undefined, "run-status-reason");
+  const count = node("p", undefined, "run-status-count");
+  const bar = node("progress");
+  bar.setAttribute("aria-label", "Éléments terminés");
+  const lists = node("div", undefined, "run-status-lists");
+  block.append(title, reason, now, count, bar, lists);
+  const tick = () => {
+    now.hidden = turn.state !== "running";
+    if (!now.hidden) now.replaceChildren(...liveLines(turn).map((text) => node("p", text)));
+  };
+  return { block, tick, update() {
+    const status = runStatus(turn);
+    const running = turn.state === "running";
+    const waiting = running && liveStates.get(turn)?.waiting === "answer";
+    block.dataset.kind = running ? waiting ? "waiting" : "running" : status.kind;
+    title.textContent = running ? waiting ? "Votre réponse est attendue" : "L’équipe travaille"
+      : { done: "Terminé", "manual-checks": "Travail terminé, à vous de contrôler", stopped: "Arrêté avant la fin" }[status.kind];
+    reason.hidden = running;
+    reason.textContent = running ? "" : status.reason;
+    const { calls, maxCalls, correctionCycles } = (running && turn.team?.budget) || {};
+    count.textContent = [
+      status.total ? `${status.done} élément${status.done > 1 ? "s" : ""} terminé${status.done > 1 ? "s" : ""} sur ${status.total}` : running ? "La liste des éléments à faire s’affichera après l’analyse." : "",
+      calls ? `appel ${calls} sur ${maxCalls} au plus` : "", correctionCycles ? `correction n° ${correctionCycles}` : "",
+    ].filter(Boolean).join(" · ");
+    bar.hidden = !status.total;
+    bar.max = status.total || 1;
+    bar.value = status.done;
+    const section = (name, items, detail) => items.length ? [node("h4", `${name} (${items.length})`), (() => {
+      const list = node("ul");
+      list.append(...items.map((item) => {
+        const line = node("li");
+        line.dataset.status = item.status;
+        line.append(node("strong", item.manualCheck ? "À contrôler" : itemStatuses[item.status]), ` · ${item.text}`);
+        const text = detail(item);
+        if (text) line.append(node("small", text));
+        return line;
+      }));
+      return list;
+    })()] : [];
+    const next = running ? (turn.team?.missions ?? []).filter(({ status }) => status === "pending") : [];
+    lists.replaceChildren(
+      ...section("Reste à faire", status.remaining, ({ note, evidence }) => note || evidence),
+      ...section("À contrôler par vous", status.manual, ({ manualCheck }) => manualCheck),
+      ...(next.length ? [node("p", `Étapes suivantes : ${next.map(({ title, agent }) => `${title} (${agent.name})`).join(", puis ")}.`, "muted")] : []));
+    tick();
+  } };
+}
+function statusBlock(turn) {
+  if (!statusViews.has(turn)) statusViews.set(turn, createStatusView(turn));
+  const view = statusViews.get(turn);
+  view.update();
+  return view.block;
+}
+
 const hasProgress = (turn) => Boolean(turn.state === "running" || turn.progress?.length || turn.consoleEntries?.length || turn.debugEntries?.length);
 
 function progressBlock(turn) {
@@ -646,7 +708,7 @@ function updateProgress(turn) {
 
 setInterval(() => {
   const turn = activeThread?.turns.at(-1);
-  if (turn?.state === "running") progressViews.get(turn)?.tick();
+  if (turn?.state === "running") { progressViews.get(turn)?.tick(); statusViews.get(turn)?.tick(); }
 }, 1000);
 
 function nearBottom() {
@@ -656,9 +718,9 @@ function nearBottom() {
 
 function scrollToBottom() { byId("chat-scroll").scrollTop = byId("chat-scroll").scrollHeight; }
 
-/** Amène le début de la réponse finale à l'écran : sa fin seule ne dirait pas que le travail est terminé. */
+/** Amène à l'écran la raison de l'arrêt, suivie de la réponse finale : sa fin seule ne dirait pas que le travail est terminé. */
 function showFinal() {
-  const answer = [...byId("messages").querySelectorAll(".message.final")].at(-1);
+  const answer = [...byId("messages").querySelectorAll(".run-status, .message.final")].findLast((block) => block.matches(".run-status") || !byId("messages").querySelector(".run-status"));
   answer?.scrollIntoView({ block: "start" });
 }
 
@@ -768,13 +830,13 @@ function coverageBlock(turn) {
   list.append(...items.map((item) => {
     const line = node("li");
     line.dataset.status = item.status;
-    line.append(node("strong", item.stage && item.status !== "partial" ? stageLabels[item.stage] : itemStatuses[item.status]), ` · ${itemTypes[item.type]}${item.required ? "" : " facultative"} · ${item.text}`);
+    line.append(node("strong", item.manualCheck ? "À contrôler par vous" : item.stage && item.status !== "partial" ? stageLabels[item.stage] : itemStatuses[item.status]), ` · ${itemTypes[item.type]}${item.required ? "" : " facultative"} · ${item.text}`);
     const who = agents[item.agentId];
-    const detail = [item.evidence, item.note, who && (item.verified ? `Contrôlé par ${who}.` : `Selon ${who}.`)].filter(Boolean).join(" ");
+    const detail = [item.evidence, item.manualCheck, item.note, who && (item.verified ? `Contrôlé par ${who}.` : `Selon ${who}.`)].filter(Boolean).join(" ");
     if (detail) line.append(node("small", detail));
     return line;
   }));
-  block.append(node("summary", `Suivi de la demande · ${handled} élément(s) traité(s) sur ${items.length}`), list);
+  block.append(node("summary", `Détail des éléments · ${handled} terminé(s) sur ${items.length}`), list);
   return block;
 }
 
@@ -928,6 +990,8 @@ function teamTurn(turn) {
     }));
     parts.push(block);
   }
+  // L'état et la raison d'un arrêt précèdent la réponse. Pendant le travail, ils restent en bas du fil.
+  parts.push(statusBlock(turn));
   if (turn.team?.items.length) parts.push(coverageBlock(turn));
   if (turn.result) {
     const answer = node("article", undefined, "message assistant final");
@@ -952,7 +1016,6 @@ function teamTurn(turn) {
     if (proposal) parts.push(proposalBlock(turn));
   }
   if (turn.remote) parts.push(node("p", "Cette session est en cours dans une autre fenêtre. Son état se met à jour ici, et le projet est réservé jusqu’à la fin.", "muted"));
-  if (turn.error) parts.push(node("p", turn.error, "notice failure"));
   if (turn === activeThread?.turns.at(-1) && canResume(turn) && supportsPermissions) {
     const again = textButton("Reprendre le travail", (event) => submit(event, turn), "resume");
     const team = teamSpace();
@@ -977,6 +1040,7 @@ function receiveTeam(record, turn) {
   if (record.agent) team.agents[record.agent.id] = record.agent.name;
   if (record.items) team.items = record.items;
   if (record.requestKind) team.requestKind = record.requestKind;
+  if (record.type === "team.budget") team.budget = { calls: record.calls, maxCalls: record.maxCalls, correctionCycles: record.correctionCycles };
   if (record.changedFiles) team.changedFiles = record.changedFiles;
   if (record.type === "team.workspace") team.proposalId = record.proposalId;
   if (record.type === "team.explore") startTask(turn, `${agentLabel(record.agent)} cherche dans le projet`);
@@ -2521,7 +2585,7 @@ async function submit(event, resumed) {
       ...(item.clarifications ?? []).filter((clarification) => clarification.answerText).map((clarification) => `${clarification.text} — ${clarification.answerText}`),
     ].join("\n").slice(0, 2400) },
   ]);
-  const turn = { message: request, mode: "team", maxCalls: Number(maxCalls.value), maxCycles: Number(maxCycles.value) };
+  const turn = { message: request, mode: "team", ...boundedRun(Number(maxCalls.value), Number(maxCycles.value), runLimits) };
   turn.consoleEntries = [];
   turn.spaceId = space.id;
   turn.team = { canWrite: permissions.write, ...(resumed ? { requestKind: resumed.team.requestKind, changedFiles: resumePayload(resumed).changedFiles, ...(resumed.team.proposalId ? { proposalId: resumed.team.proposalId } : {}) } : {}), items: [], missions: [], agents: {}, colors: Object.fromEntries(members.map(({ id, color }) => [id, color])) };
@@ -2681,7 +2745,9 @@ async function submit(event, resumed) {
     if (turn.result) showFinal();
     await refreshFiles();
     input.focus({ preventScroll: true });
-    void syncSessions();
+    await syncSessions();
+    // Une relecture de la session peut redessiner le fil : la raison de l'arrêt reste à l'écran.
+    if (turn === activeThread?.turns.at(-1)) showFinal();
   }
 }
 
@@ -2865,6 +2931,7 @@ try {
   }
   supportsPermissions = server.supportsPermissions === true;
   supportsSessions = server.supportsSessions === true;
+  runLimits = server.runLimits;
   availableProviders = server.availableProviders;
   supportsTeams = server.supportsTeams === true && Array.isArray(server.defaultTeams) && Boolean(config);
   if (supportsTeams) {

@@ -108,6 +108,18 @@ h2 { font-size: 16px; margin: 0; letter-spacing: -.015em; }
 .progress-steps li[data-kind="error"] { color: #f3ad91; font-weight: 600; }
 .progress[data-live] .progress-steps li:last-child { color: #eef4ed; }
 .notice.failure { padding: 10px 13px; border: 1px solid #7d5445; border-left: 3px solid #f3ad91; border-radius: 9px; color: #f3ad91; }
+.run-status { min-width: 0; padding: 13px 15px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 10px; background: #202c27; font-size: 13px; overflow-wrap: anywhere; }
+.run-status[data-kind="stopped"], .run-status[data-kind="manual-checks"], .run-status[data-kind="waiting"] { border-left-color: #f4d8b8; }
+.run-status h3 { margin: 0 0 6px; font-size: 14px; }
+.run-status h4 { margin: 12px 0 6px; font-size: 12px; }
+.run-status p { margin: 4px 0; }
+.run-status-now p + p, .run-status-count { color: var(--muted); font-size: 12px; }
+.run-status progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.run-status ul { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.run-status li { padding-left: 10px; border-left: 2px solid #f4d8b8; }
+.run-status li[data-status="in-progress"] { border-left-color: var(--accent); }
+.run-status li[data-status="todo"] { border-left-color: var(--line); }
+.run-status li small { display: block; color: var(--muted); }
 .role details { font-size: 11px; color: var(--muted); margin-top: 7px; }
 summary { cursor: pointer; }
 .role textarea { margin-top: 5px; resize: vertical; padding: 6px; border: 1px solid var(--line); border-radius: 5px; background: #151d1a; color: inherit; width: 100%; }

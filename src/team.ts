@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { agentRules } from "./agent-role.js";
 import { throwIfCancelled } from "./cancellation.js";
 import type { AgentAccessMode, DialogueAnswer, DialogueQuestion } from "./dialogue.js";
-import { classifyError, OrcheflowError, type ErrorCode, type Provider } from "./errors.js";
+import { classifyError, formatError, OrcheflowError, type ErrorCode, type Provider } from "./errors.js";
 import { launchGuide } from "./launch-guide.js";
 import type { IsolatedWorkspace, ProposedFile } from "./isolated-workspace.js";
 import { checkStartup, findProductRoot, installAdvice, installDependencies, missingDependencies, packageRoot, parseTestTarget, readManifest, runProjectChecks, runTargetedTest, startScript, type CheckStep, type Manifest, type ProjectCheck, type TestTarget } from "./project-checks.js";
@@ -13,7 +13,7 @@ import { exploreLimits, exploreProject, parseExploreRequests, readLines, type Ex
 import { spaceRules, type SharedSpace } from "./project-space.js";
 import { changedSince, snapshotFiles } from "./file-snapshot.js";
 import {
-  agentLabel, chooseBuilder, explicitQuestions, isAction, isShared, maxQuestions, normalizePlan, parseJsonObject, parseReports, parseTeamQuestion, resumePlan,
+  agentLabel, chooseBuilder, explicitQuestions, isAction, isShared, maxQuestions, normalizePlan, parseJsonObject, parseReports, parseTeamQuestion, resumePlan, runLimits,
   type ItemReport, type ItemStatus, type MissionKind, type RequestKind, type AgentTeam, type TeamAgent, type TeamItem, type TeamMission, type TeamPermissions, type TeamPlan, type TeamResume,
 } from "./team-plan.js";
 
@@ -50,9 +50,14 @@ export type TeamEvent =
   | { type: "team.explore"; agent: AgentRef; results: { type: "search" | "read"; query?: string; path?: string; startLine?: number; endLine?: number; found: number }[] }
   | { type: "team.reproduction"; reproduction: Reproduction }
   | { type: "team.synthesis"; agent: AgentRef }
+  | { type: "team.budget"; calls: number; maxCalls: number; correctionCycles: number }
   | { type: "team.agent-failed"; agent: AgentRef; errorCode: ErrorCode; next?: AgentRef }
   | { type: "question"; question: DialogueQuestion; provider: Provider; role: string; agentName: string; calls: number }
   | { type: "question.answered"; questionId: string; answer: DialogueAnswer };
+
+/** Pourquoi l'exécution s'est arrêtée. « done » est le seul arrêt où tout est fait ; « manual-checks » laisse des contrôles à l'utilisateur. */
+export type StopReason = "done" | "manual-checks" | "call-limit" | "cycle-limit" | "no-progress" | "no-writer" | "agent-failed" | "no-permission" | "unverified" | "blocked";
+export interface TeamStop { reason: StopReason; /** Phrase publique, sans cause brute. */ text: string }
 
 export interface TeamInput {
   /** Demande avec les échanges utiles de la conversation. Seul l'agent qui analyse la reçoit en entier. */
@@ -107,6 +112,7 @@ export interface TeamResult {
   proposal?: { id: string; files: ProposedFile[] };
   decisions: { question: string; answer: string }[];
   limitations: string[];
+  stop: TeamStop;
   correctionCycles: number;
   calls: number;
   durationMs: number;
@@ -150,7 +156,7 @@ export function proposalFiles(copy: IsolatedWorkspace, changedFiles: Iterable<st
 type Connect = (agent: TeamAgent, root: string) => Connector;
 export async function runTeam(input: TeamInput, connect: Connect, options: TeamOptions): Promise<TeamResult> {
   const { agents, maxCalls, maxCycles } = input;
-  if (!agents.length || !Number.isInteger(maxCalls) || maxCalls < 2 || maxCalls > 12 || !Number.isInteger(maxCycles) || maxCycles < 0 || maxCycles > 3) {
+  if (!agents.length || !Number.isInteger(maxCalls) || maxCalls < runLimits.minCalls || maxCalls > runLimits.maxCalls || !Number.isInteger(maxCycles) || maxCycles < 0 || maxCycles > runLimits.untilDone) {
     throw new OrcheflowError("INVALID_CONFIGURATION");
   }
   // Une question encore affichée est retirée quand l'exécution se termine, quelle qu'en soit la raison.
@@ -176,6 +182,10 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
   const writers = new Set<string>();
   let { projectContext } = input;
   let calls = 0;
+  let correctionCycles = 0;
+  /** Arrêt décidé avant la fin du travail. */
+  let halted: "no-progress" | "no-writer" | undefined;
+  let interruptedWrite: OrcheflowError | undefined;
   let firstFailure: OrcheflowError | undefined;
   let canWrite = permissions.write;
   let checks: ProjectCheck[] = [];
@@ -201,6 +211,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
   async function call(agent: TeamAgent, prompt: string, access: AgentAccessMode = "read-only"): Promise<{ text: string } | { failure: OrcheflowError }> {
     throwIfCancelled(signal);
     calls++;
+    onEvent({ type: "team.budget", calls, maxCalls, correctionCycles });
     try {
       const text = (await connect(agent, root)(prompt, signal, access)).trim();
       throwIfCancelled(signal, agent.provider);
@@ -304,10 +315,12 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
     for (const report of reports) {
       const item = items.find(({ id }) => id === report.id);
       if (!item || report.status === "todo" || setAside.has(item.id) || !(allowed.includes(item.id) || isShared(item))) continue;
-      const status = reportedStatus(item, report);
+      // Une analyse faite avant la réalisation ne peut pas annoncer que le travail est fini.
+      const manualCheck = (report.status === "partial" || report.status === "blocked") && (kind === "write" || kind === "review" || !building) ? report.manualCheck : undefined;
+      const status = manualCheck ? "partial" : reportedStatus(item, report);
       // Une contrainte non respectée par un agent ne redevient pas satisfaite parce qu'un autre l'a respectée.
       if (isShared(item) && !latest && severity.includes(item.status) && severity.indexOf(item.status) < severity.indexOf(status)) continue;
-      Object.assign(item, { status, agentId: agent.id, evidence: report.evidence || undefined, verified: kind === "review" && !writers.has(agent.id),
+      Object.assign(item, { status, agentId: agent.id, evidence: report.evidence || undefined, manualCheck, verified: kind === "review" && !writers.has(agent.id),
         note: status === "partial" && report.status !== "partial" ? t("Aucune preuve fournie.", "No evidence provided.") : undefined });
     }
     onEvent({ type: "team.items", items: structuredClone(items) });
@@ -531,7 +544,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
 
   const exploreFormat = "{\"status\":\"explore\",\"requests\":[{\"type\":\"search\",\"query\":\"texte littéral\",\"path\":\"dossier ou fichier, facultatif\"},{\"type\":\"read\",\"path\":\"src/exemple.js\",\"startLine\":1,\"endLine\":120}]}";
   const testFormat = " Ajoute à cet objet \"test\":{\"file\":\"chemin relatif du fichier de test\",\"name\":\"nom exact du test\",\"expectedFailure\":\"message exact de l’assertion qui échoue à cause du bug\"}.";
-  const reportFormat = "Réponds uniquement en JSON : {\"status\":\"done|blocked|question\",\"summary\":\"une phrase factuelle sur le résultat obtenu\",\"result\":\"résultat complet en Markdown\",\"items\":[{\"id\":\"E1\",\"status\":\"answered|met|partial|unmet|blocked|not-applicable\",\"evidence\":\"...\"}],\"question\":{\"text\":\"...\",\"context\":\"...\",\"kind\":\"single|multiple|free\",\"options\":[{\"label\":\"...\",\"consequence\":\"...\"}],\"allowOther\":true}}.";
+  const reportFormat = "Réponds uniquement en JSON : {\"status\":\"done|blocked|question\",\"summary\":\"une phrase factuelle sur le résultat obtenu\",\"result\":\"résultat complet en Markdown\",\"items\":[{\"id\":\"E1\",\"status\":\"answered|met|partial|unmet|blocked|not-applicable\",\"evidence\":\"...\",\"manualCheck\":\"facultatif\"}],\"question\":{\"text\":\"...\",\"context\":\"...\",\"kind\":\"single|multiple|free\",\"options\":[{\"label\":\"...\",\"consequence\":\"...\"}],\"allowOther\":true}}.";
   const emit = (mission: TeamMission) => ({ type: "team.mission" as const, id: mission.id, title: mission.title, kind: mission.kind, agent: refOf(agentOf(mission.agentId)) });
 
   function close(mission: TeamMission, status: "failed" | "skipped" | "not-applicable", reason: string, itemStatus: ItemStatus = "todo", errorCode?: ErrorCode) {
@@ -608,7 +621,8 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
       ...(mission.kind === "write" && !writes ? ["Aucune écriture n’est autorisée. Rédige une proposition et déclare partial ou blocked ce qui exige de modifier des fichiers."] : []),
       ...(mission.kind === "analysis" && canWrite && missions.some(({ kind, id }) => kind === "write" && states.get(id) === "pending")
         ? ["Une autre mission, autorisée à écrire, créera les fichiers ensuite. Ne déclare pas blocked ce qui lui revient : omets-le de items."] : []),
-      "Rends compte de chaque élément de items que ta mission concerne. Réponds dans result aux éléments de type question. met et answered exigent une preuve ou un résumé de réponse dans evidence. unmet signale un défaut à corriger, blocked une exigence impossible à satisfaire ici, avec la raison. Pour une condition, met signifie remplie et unmet non remplie. Un élément impossible à contrôler d’ici est blocked, avec la vérification manuelle à faire. Une attente qualitative que tu n’as pas pu contrôler est partial.",
+      "Rends compte de chaque élément de items que ta mission concerne. Réponds dans result aux éléments de type question. met et answered exigent une preuve ou un résumé de réponse dans evidence. unmet signale un défaut à corriger, blocked une exigence impossible à satisfaire ici, avec la raison. Pour une condition, met signifie remplie et unmet non remplie. Un élément dont il reste du travail est partial ou unmet. Juge chaque élément sur ce que la demande exige, sans ajouter d’exigence ni réclamer un perfectionnement facultatif.",
+      "manualCheck : si tout le travail sur un élément est fini et que seul l’utilisateur peut encore le confirmer (rendu visuel, lecteur d’écran, matériel, compte externe), indique partial et décris dans manualCheck le contrôle précis à faire, en une ou deux phrases. L’élément lui sera confié et ne sera plus repris. N’utilise jamais manualCheck pour un travail restant, ni pour ce qu’une lecture des fichiers, un test ou checks peut établir : lis ces fichiers ou écris ce test.",
       "status vaut question seulement si une décision de l’utilisateur est indispensable. Sinon, choisis une hypothèse raisonnable et documente-la.",
       reproducing ? `${reportFormat}${testFormat}` : reportFormat,
       "Contexte JSON",
@@ -675,6 +689,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
       // Une écriture interrompue en cours de route n'est jamais rejouée, par aucun agent.
       if (touched) {
         canWrite = false;
+        interruptedWrite = reply.failure;
         limitations.push(workspace ? t("Une modification a été interrompue. La proposition contient les fichiers déjà modifiés.", "A change was interrupted. The proposal contains the files already changed.")
           : t("Une modification a été interrompue. Les fichiers déjà modifiés restent en place.", "A change was interrupted. Files already changed stay in place."));
       }
@@ -763,8 +778,8 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
   /** Sans aucun fichier écrit, une réalisation déclarée satisfaite reste une proposition. */
   function requireFiles() {
     if (!building || produced().length) return;
-    for (const item of items) if (isAction(item) && item.status === "met") {
-      Object.assign(item, { status: canWrite ? "unmet" : "partial", verified: false,
+    for (const item of items) if (isAction(item) && (item.status === "met" || item.manualCheck)) {
+      Object.assign(item, { status: canWrite ? "unmet" : "partial", verified: false, manualCheck: undefined,
         note: canWrite ? t("Déclaré par l’agent, mais aucun fichier n’a été créé ni modifié.", "Claimed by the agent, but no file was created or changed.") : t("Proposition seulement : aucun fichier créé.", "Proposal only: no file created.") });
     }
   }
@@ -773,7 +788,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
    * Ce qui appelle encore une action. Sans écriture, seul ce qui n'a pas été traité peut être repris : redemander le même
    * avis ne corrige rien. Un blocage annoncé par l'auteur du travail est retenté une fois ; celui d'un contrôle est définitif.
    */
-  const toResume = () => items.filter((item) => item.required && item.type !== "condition" &&
+  const toResume = () => items.filter((item) => item.required && !item.manualCheck && item.type !== "condition" &&
     ((item.status === "todo" && !isShared(item)) || (canWrite && building &&
       (item.status === "unmet" || (item.status === "partial" && !isShared(item)) || (item.status === "blocked" && isAction(item) && !item.verified && !retriedBlocks.has(item.id))))));
   /** Agent qui a déjà écrit, sinon celui qui a le moins échoué à le faire. Deux missions sans fichier écartent un agent. */
@@ -784,7 +799,6 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
   }
   const signature = () => JSON.stringify([produced().length > 0, toResume().map(({ id, status }) => [id, status]), failedChecks().map(({ script, status }) => [script, status])]);
   const review = missions.find(({ id, kind }) => kind === "review" && (states.get(id) === "done" || postponed.has(id)));
-  let correctionCycles = 0;
   requireFiles();
   onEvent({ type: "team.items", items: structuredClone(items) });
   while (correctionCycles < maxCycles && (toResume().length || fixable().length) && calls < maxCalls - reserve) {
@@ -792,7 +806,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
     const open = toResume();
     const writer = chooseWriter();
     const hadFiles = produced().length > 0;
-    if (building && canWrite && !writer) { limitations.push(t("Aucun agent disponible n’a pu écrire de fichier.", "No available agent was able to write a file.")); break; }
+    if (building && canWrite && !writer) { halted = "no-writer"; limitations.push(t("Aucun agent disponible n’a pu écrire de fichier.", "No available agent was able to write a file.")); break; }
     for (const item of open) if (item.status === "blocked") retriedBlocks.add(item.id);
     const groups = new Map<TeamAgent, TeamItem[]>();
     for (const item of open) {
@@ -826,7 +840,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
     }
     if (canWrite) await verify();
     requireFiles();
-    const flagged = open.filter(({ status, id }) => writer && settled({ status } as TeamItem) && review?.items.concat(items.filter(isShared).map((item) => item.id)).includes(id));
+    const flagged = open.filter((item) => writer && (settled(item) || item.manualCheck) && review?.items.concat(items.filter(isShared).map(({ id }) => id)).includes(item.id));
     if (review && flagged.length && usable(agentOf(review.agentId))) {
       if (calls < maxCalls - reserve) {
         const again: TeamMission = { ...review, id: `R${correctionCycles}`, items: flagged.map(({ id }) => id), dependsOn: [`C${correctionCycles}-${writer!.id}`],
@@ -834,11 +848,11 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
         missions.push(again);
         states.set(again.id, "pending");
         await runMission(again, { openItems: flagged.map(({ id, text }) => ({ id, text })) });
-      } else for (const item of flagged) Object.assign(item, { status: "partial", note: t("Corrigé selon l’agent, sans nouveau contrôle.", "Fixed according to the agent, without a new check.") });
+      } else for (const item of flagged) Object.assign(item, { status: "partial", manualCheck: undefined, note: t("Corrigé selon l’agent, sans nouveau contrôle.", "Fixed according to the agent, without a new check.") });
     }
     // Un agent qui n'a rien écrit laisse sa place à un autre avant que l'exécution soit jugée sans progrès.
     const next = building && !produced().length ? chooseWriter() : undefined;
-    if (signature() === before && (!next || next === writer)) { limitations.push(t("Une reprise n’a rien amélioré : Orcheflow s’est arrêté pour éviter une boucle.", "A further attempt improved nothing: Orcheflow stopped to avoid a loop.")); break; }
+    if (signature() === before && (!next || next === writer)) { halted = "no-progress"; limitations.push(t("Une reprise n’a rien amélioré : Orcheflow s’est arrêté pour éviter une boucle.", "A further attempt improved nothing: Orcheflow stopped to avoid a loop.")); break; }
   }
   if (calls >= maxCalls - reserve && toResume().length) limitations.push(t(`Plafond de ${maxCalls} appels atteint.`, `Limit of ${maxCalls} calls reached.`));
   if (building && correctionCycles >= maxCycles && (toResume().length || fixable().length)) limitations.push(t(`Limite de ${maxCycles} cycle(s) de correction atteinte.`, `Limit of ${maxCycles} correction cycle(s) reached.`));
@@ -852,9 +866,35 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
     if (item.status === "in-progress") item.status = "todo";
     if (item.status === "todo" && isShared(item)) Object.assign(item, { status: "partial", note: t("Aucun agent n’a confirmé ce point.", "No agent confirmed this point.") });
   }
+  /** Conditions non remplies et contrôles manuels exceptés : ce qui reste réellement à faire. */
+  const unfinished = items.filter((item) => item.required && !settled(item) && !item.manualCheck && !(item.type === "condition" && item.status === "unmet"));
+  const manual = items.filter(({ manualCheck }) => manualCheck);
   const verified = checks.some(({ status }) => status === "passed") && checks.every(({ status }) => status === "passed" || status === "inconclusive") && !gap;
   if (building) for (const item of items) if (isAction(item)) {
     item.stage = item.status === "blocked" ? "blocked" : !produced().length ? "proposed" : item.status !== "met" ? undefined : verified && (item.verified || proven()) ? "verified" : "implemented";
+  }
+  const stop = stopOf();
+  function stopOf(): TeamStop {
+    const resumeHint = t("« Reprendre le travail » continue à partir de ce qui reste.", "“Reprendre le travail” continues from what remains.");
+    const because = (reason: StopReason, fr: string, en: string): TeamStop => ({ reason, text: t(fr, en) });
+    const open = unfinished.length > 0 || failedChecks().length > 0 || Boolean(gap) || (building && !produced().length);
+    if (!open && manual.length) return because("manual-checks", `Le travail de l’équipe est terminé. ${manual.length} contrôle(s) ne peuvent être faits que par vous. Si l’un d’eux révèle un défaut, décrivez-le dans un nouveau message.`,
+      `The team’s work is finished. ${manual.length} check(s) can only be done by you. If one reveals a defect, describe it in a new message.`);
+    if (!open) return !building ? because("done", "Tous les éléments demandés sont traités.", "Every requested item is handled.")
+      : verified ? because("done", "Tout ce qui était demandé est fait, et les vérifications ont réussi.", "Everything requested is done, and the checks passed.")
+        : because("done", "Tous les éléments demandés sont faits selon les agents. Aucune vérification automatique ne l’a confirmé.", "Every requested item is done according to the agents. No automated check confirmed it.");
+    const failed = (failure: OrcheflowError): TeamStop => ({ reason: "agent-failed", text: `${t("Un agent n’a pas pu terminer.", "An agent could not finish.")} ${formatError(failure)} ${resumeHint}` });
+    if (interruptedWrite) return failed(interruptedWrite);
+    if (building && !canWrite) return because("no-permission", "L’équipe n’a pas pu écrire dans le dossier pour cette demande. La réponse contient des propositions.", "The team could not write in the folder for this request. The answer contains proposals.");
+    if (halted === "no-writer") return firstFailure ? failed(firstFailure) : because("no-writer", "Aucun agent disponible n’a réussi à écrire de fichier.", "No available agent managed to write a file.");
+    if (halted === "no-progress") return because("no-progress", `La dernière correction n’a fait avancer aucun élément. Orcheflow s’est arrêté pour ne pas consommer d’appels inutilement. ${resumeHint}`, `The last fix moved no item forward. Orcheflow stopped to avoid wasting calls. ${resumeHint}`);
+    const actionable = toResume().length > 0 || fixable().length > 0;
+    if (calls >= maxCalls - reserve && (actionable || unfinished.length)) return because("call-limit", `Le plafond de ${maxCalls} appels est atteint. ${resumeHint} Vous pouvez aussi augmenter le plafond.`, `The limit of ${maxCalls} calls is reached. ${resumeHint} You can also raise the limit.`);
+    if (actionable && correctionCycles >= maxCycles) return because("cycle-limit", `La limite de ${maxCycles} cycle(s) de correction est atteinte. ${resumeHint}`, `The limit of ${maxCycles} correction cycle(s) is reached. ${resumeHint}`);
+    if (firstFailure && unfinished.length) return failed(firstFailure);
+    if (gap && !unfinished.length) return { reason: "unverified", text: gap };
+    if (failedChecks().length && !fixable().length) return because("unverified", "Une vérification a échoué à cause du poste ou du réseau, pas du projet.", "A check failed because of this computer or the network, not the project.");
+    return because("blocked", "Les éléments restants sont bloqués : l’équipe ne peut pas les terminer seule. La raison figure sous chacun.", "The remaining items are blocked: the team cannot finish them alone. The reason is shown under each one.");
   }
   let final = outputs.length === 1 ? outputs[0].text : "";
   if (outputs.length > 1) {
@@ -866,7 +906,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
         ...rules(author, "read-only"),
         "Mission : rédige la réponse destinée à l’utilisateur à partir de results et de items. Une seule réponse cohérente, en Markdown, proportionnée à la demande, sans juxtaposer les productions ni raconter le déroulé.",
         "Réponds d’abord à chaque question de l’utilisateur. Présente ensuite les résultats et les livrables, les décisions importantes, les contraintes respectées, les vérifications faites et les actions restantes, seulement s’il y en a.",
-        "N’affirme que ce qui figure dans items, checks et results. verified: false signifie que seul l’auteur du travail l’affirme : ne le présente pas comme vérifié. Orcheflow ajoute lui-même la liste des éléments non satisfaits ; ne les présente jamais comme réussis. Si changedFiles est vide, aucun fichier n’a été modifié : parle de proposition, pas de réalisation.",
+        "N’affirme que ce qui figure dans items, checks et results. verified: false signifie que seul l’auteur du travail l’affirme : ne le présente pas comme vérifié. manualCheck est un contrôle que l’utilisateur doit encore faire : ne le présente pas comme acquis. Orcheflow ajoute lui-même la liste des éléments non satisfaits ; ne les présente jamais comme réussis. Si changedFiles est vide, aucun fichier n’a été modifié : parle de proposition, pas de réalisation.",
         ...(workspace && changedFiles.size ? ["Les changements sont dans une proposition que l’utilisateur appliquera ou refusera : son dossier n’est pas encore modifié. Ne prétends pas le contraire."] : []),
         ...(building && changedFiles.size ? ["Le produit est livré dans les fichiers : présente-le brièvement, sans en recopier le code. Orcheflow ajoute lui-même le dossier, les prérequis, les commandes de lancement et la liste des vérifications ; ne les écris pas."] : []),
         "Contexte JSON",
@@ -889,7 +929,7 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
     unmet: t("non satisfait", "not met"), blocked: t("bloqué", "blocked"), answered: "", met: "", "not-applicable": "",
   };
   const remaining = [
-    ...missing.map(({ type, text, status, note, evidence }) => `- ${text} — ${type === "condition" && status === "unmet" ? t("condition non remplie", "condition not met") : labels[status]}${note || evidence ? ` : ${note || evidence}` : ""}`),
+    ...missing.map(({ type, text, status, note, evidence, manualCheck }) => manualCheck ? `- ${text} — ${t("à contrôler par vous", "for you to check")} : ${manualCheck}` : `- ${text} — ${type === "condition" && status === "unmet" ? t("condition non remplie", "condition not met") : labels[status]}${note || evidence ? ` : ${note || evidence}` : ""}`),
     ...failedChecks().map(({ script }) => `- ${script === "install" ? "npm install" : script === "start" ? t("Démarrage", "Startup") : script === "reproduction" ? t("Test de reproduction", "Reproduction test") : `npm run ${script}`} — ${t("échec de la vérification", "check failed")}`),
     ...limitations.map((limitation) => `- ${limitation}`),
   ];
@@ -913,9 +953,9 @@ async function run(input: TeamInput, connect: Connect, options: TeamOptions): Pr
   if (remaining.length) final = `${final}\n\n${t("Points non satisfaits et limites", "Unmet points and limits")}\n${remaining.join("\n")}`;
   onEvent({ type: "team.items", items: structuredClone(items) });
   // Une condition évaluée et non remplie est une réponse, pas un échec.
-  const incomplete = failedChecks().length > 0 || missing.some((item) => item.required && !(item.type === "condition" && item.status === "unmet"));
+  const incomplete = failedChecks().length > 0 || unfinished.length > 0;
   const delivery = !building ? undefined : !produced().length ? "none" : incomplete ? "incomplete" : verified ? "verified" : "implemented";
-  return { status: incomplete || gap || delivery === "none" ? "partial" : "succeeded", requestKind, delivery, final, items, checks, changedFiles: workspace ? proposed.map(({ path }) => path) : [...changedFiles], decisions, limitations, correctionCycles, calls,
+  return { status: incomplete || manual.some(({ required }) => required) || gap || delivery === "none" ? "partial" : "succeeded", requestKind, delivery, final, items, checks, changedFiles: workspace ? proposed.map(({ path }) => path) : [...changedFiles], decisions, limitations, stop, correctionCycles, calls,
     ...(proof.reproduction ? { reproduction: proof.reproduction } : {}), ...(workspace && proposed.length ? { proposal: { id: workspace.id, files: proposed } } : {}),
     durationMs: Math.round(performance.now() - started) };
 }

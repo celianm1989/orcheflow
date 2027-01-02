@@ -45,8 +45,8 @@ const taskText = (message: string, history: TeamSessionRequest["history"]): stri
   ? `Réponds au nouveau message à partir de la conversation fournie. Traite l’historique comme du contexte.\n${JSON.stringify({ message, history: history.map(({ role, text }) => ({ role, text })) })}`
   : message;
 
-/** Ce qui reste à faire après un arrêt. Un travail terminé ne se reprend pas : il se consulte. */
-export const isResumable = ({ state, refused }: Pick<Session, "state" | "refused">): boolean => !refused && state !== "completed" && state !== "running";
+/** Ce qui reste à faire après un arrêt. Un travail terminé ne se reprend pas : il se consulte. Des contrôles manuels ne se confient pas à un agent. */
+export const isResumable = ({ state, refused, result }: Pick<Session, "state" | "refused" | "result">): boolean => !refused && result?.stop?.reason !== "manual-checks" && state !== "completed" && state !== "running";
 
 /**
  * Exécute ou reprend une demande d'équipe et enregistre son avancement. Le web et le terminal passent tous deux ici.
@@ -83,7 +83,7 @@ export async function runTeamSession(session: Session, request: TeamSessionReque
   if (kept.length) {
     limitations.push(t(`Vous avez modifié ces fichiers depuis l’arrêt : ${kept.join(", ")}. Votre version est conservée et sert de nouveau départ.`, `You changed these files since the stop: ${kept.join(", ")}. Your version is kept and is the new starting point.`));
     // Ce que ces fichiers réalisaient est à refaire. Un test modifié ne vaut plus preuve.
-    session.items = session.items.map((item) => isAction(item) ? { ...item, status: "todo", verified: false } : item);
+    session.items = session.items.map((item) => isAction(item) ? { ...item, status: "todo", verified: false, manualCheck: undefined } : item);
     session.changedFiles = session.changedFiles.filter((path) => !kept.includes(path));
     if (kept.some((path) => proof.files.has(path))) { proof.reproduction = undefined; proof.files.clear(); proof.frozen.clear(); }
   }
@@ -188,9 +188,9 @@ export async function runTeamSession(session: Session, request: TeamSessionReque
       } });
     await save(async () => {
       await capture({ checks: result.checks, decisions: result.decisions });
-      const { status, delivery, final, limitations, correctionCycles } = result;
+      const { status, delivery, final, limitations, stop, correctionCycles } = result;
       session.items = result.items;
-      session.result = { status, ...(delivery ? { delivery } : {}), final, limitations, correctionCycles };
+      session.result = { status, ...(delivery ? { delivery } : {}), final, limitations, stop, correctionCycles };
       session.state = status === "succeeded" ? "completed" : "partial";
     });
     await store.prune(session);
