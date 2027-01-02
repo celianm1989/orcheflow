@@ -22,7 +22,8 @@ server.once("error", (error: NodeJS.ErrnoException) => {
 });
 const warning = demo || bugDemo ? undefined : nestedClaudeWarning();
 if (warning) console.warn(warning);
-if (available.length === 1) console.log(`Un seul fournisseur configuré : ${available[0]} réalise toutes les étapes du mode Équipe.`);
+if (available.length === 1) console.log(`Un seul fournisseur configuré : ${available[0]} réalise toutes les étapes du mode Équipe, même celles des agents configurés sur l’autre.${
+  process.env.ORCHEFLOW_PROVIDERS ? " La variable ORCHEFLOW_PROVIDERS de ce terminal l’impose. Pour la retirer : Remove-Item Env:ORCHEFLOW_PROVIDERS" : ""}`);
 server.listen(port, "127.0.0.1", () => {
   console.log(`Orcheflow — http://127.0.0.1:${port}/${demo ? " (démonstration)" : bugDemo ? " (agents simulés)" : ""}`);
 });

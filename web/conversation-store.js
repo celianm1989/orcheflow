@@ -524,6 +524,35 @@ export function applySession(turn, session) {
   return turn;
 }
 
+/** Ce que fait un agent, d'après le nom d'un événement de sa CLI. Rien si le nom n'apprend rien. */
+export function cliAction(name) {
+  if (/reasoning/.test(name)) return "Réflexion";
+  if (/^item\.started:command_execution$/.test(name)) return "Commande lancée";
+  if (/command_execution/.test(name)) return "Résultat de commande reçu";
+  if (/file_change/.test(name)) return "Modification de fichiers";
+  if (/web_search/.test(name)) return "Recherche sur le web";
+  if (/mcp_tool_call/.test(name)) return "Outil utilisé";
+  if (/todo_list/.test(name)) return "Plan mis à jour";
+  if (/agent_message/.test(name) || name === "assistant") return "Message du modèle reçu";
+  if (name === "user") return "Résultat d’outil transmis au modèle";
+  if (name === "system:init" || name === "thread.started") return "Session ouverte, attente du modèle";
+  return undefined;
+}
+
+/** Ajoute une ligne de console. Une ligne identique à la dernière du même fournisseur est comptée, pas répétée. */
+export function addConsoleEntry(entries, entry, limit = 160) {
+  const last = entries.findLast(({ provider }) => provider === entry.provider);
+  if (last && last.text === entry.text && last.kind === entry.kind) Object.assign(last, { time: entry.time, count: (last.count ?? 1) + 1 });
+  else entries.push(entry);
+  if (entries.length > limit) entries.splice(0, entries.length - limit);
+}
+export const consoleLine = ({ time, text, count }) => `${time} · ${text}${count > 1 ? ` ×${count}` : ""}`;
+
+export function elapsedText(ms) {
+  const total = Math.max(0, Math.round(ms / 1000));
+  return total < 60 ? `${total} s` : `${Math.floor(total / 60)} min ${total % 60} s`;
+}
+
 /** Une réalisation inachevée se reprend à partir de ses éléments, sans nouvelle analyse. */
 export function canResume(turn) {
   // Une session enregistrée se reprend même si l'arrêt a précédé la fin de l'analyse.
@@ -535,6 +564,9 @@ export function resumePayload({ team, result }) {
   return { requestKind: team.requestKind, items: result?.items ?? team.items, changedFiles: result?.changedFiles ?? team.changedFiles ?? [], decisions: result?.decisions ?? [],
     ...(team.proposalId ? { proposalId: team.proposalId } : {}) };
 }
+
+/** Fournisseur qui répondra vraiment : avec un seul disponible, le serveur lui confie aussi les agents de l'autre. */
+export const actualProvider = ({ provider }, available) => !available?.length || available.includes(provider) ? provider : available[0];
 
 /** Configuration envoyée au serveur, qui la valide à nouveau. Chaque équipe n'est transmise qu'une fois. */
 export function teamPayload(config, members) {

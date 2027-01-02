@@ -5,6 +5,8 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { defaultTeams } from "../default-teams.js";
+import type { Provider } from "../errors.js";
 import { createUiServer } from "./server.js";
 
 const role = (name: string) => ({ name, description: "", instructions: `Profil ${name}` });
@@ -17,7 +19,7 @@ const body = { projectId: "1", message: "Fais le travail", history: [], mode: "t
 const all = { write: true, commands: true, install: true };
 type Call = { provider: string; model?: string; access: string; prompt: string; signal?: AbortSignal };
 
-async function start(t: TestContext, reply: (call: Call) => unknown) {
+async function start(t: TestContext, reply: (call: Call) => unknown, available?: readonly Provider[]) {
   const root = mkdtempSync(join(tmpdir(), "orcheflow-team-ui-"));
   const calls: Call[] = [];
   const server = createUiServer([{ id: "1", name: "Projet", root }], (_project, _codex, _claude, _activity, _debug, models) => {
@@ -27,7 +29,7 @@ async function start(t: TestContext, reply: (call: Call) => unknown) {
       return JSON.stringify(await reply(call));
     };
     return { Codex: link("Codex"), Claude: link("Claude") };
-  });
+  }, false, undefined, [], undefined, available);
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => { server.closeAllConnections(); server.close(); rmSync(root, { recursive: true, force: true }); });
@@ -101,6 +103,23 @@ test("UI équipe : une demande adressée à un agent ne sollicite que cet agent"
   await (await post("/api/run", { ...body, targetAgentId: "a3" })).text();
   assert.ok(calls.length > 0);
   assert.ok(calls.every(({ model }) => model === "sonnet"));
+});
+
+test("UI équipe : chaque agent de Tech Team appelle son propre fournisseur, sauf si le serveur n'en a qu'un", async (t) => {
+  const team = defaultTeams.find(({ id }) => id === "tech-team")!;
+  const members = team.agents.map(({ name, provider }, index) => ({ id: `m${index}`, name, description: "", provider, model: "", instructions: "", role: role(name) }));
+  assert.deepEqual([...new Set(members.map(({ provider }) => provider))].sort(), ["Claude", "Codex"]);
+  const answer = { items: [{ id: "E1", type: "objective", text: "Répondre" }], answer: "Réponse", itemReports: [{ id: "E1", status: "met", evidence: "Preuve" }], missions: [] };
+  for (const available of [["Codex", "Claude"], ["Claude"], ["Codex"]] as const) {
+    const { calls, origin, post } = await start(t, () => answer, available);
+    assert.deepEqual((await (await fetch(`${origin}/api/projects`)).json() as { availableProviders: string[] }).availableProviders, available);
+    for (const member of members) {
+      calls.length = 0;
+      await (await post("/api/run", { ...body, agents: members, targetAgentId: member.id })).text();
+      const expected = available.length === 2 ? member.provider : available[0];
+      assert.ok(calls.length > 0 && calls.every(({ provider }) => provider === expected), `${member.name} : ${expected} attendu`);
+    }
+  }
 });
 
 test("UI équipe : une configuration invalide est refusée avant tout appel", async (t) => {

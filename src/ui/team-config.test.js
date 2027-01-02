@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  agentCopyName, agentLimits, agentProblem, applySession, associateTeam, canResume, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createConfig, createLibrary, createTeam, defaultTeamOf, dissociateTeam,
+  actualProvider, agentCopyName, agentLimits, agentProblem, applySession, associateTeam, canResume, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createConfig, createLibrary, createTeam, defaultTeamOf, dissociateTeam,
   loadConversations, loadLibrary, loadSpaces, migrateTeams, participantsOf, permissionsFor, refreshDefaultTeams, replaceUsage, resumePayload, saveConversations, saveLibrary, saveSpaces, selectedTeams, spacePayload,
   teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, usageOf,
 } from "../../web/conversation-store.js";
@@ -28,6 +28,15 @@ function memoryStorage() {
   return { getItem(key) { return values.get(key) ?? null; }, setItem(key, value) { values.set(key, value); } };
 }
 const send = (state, members) => { const { agents, teams } = JSON.parse(JSON.stringify(teamPayload(state.config, members))); return parseTeam(agents, teams); };
+
+test("agents : l'interface annonce le fournisseur qui répondra vraiment", () => {
+  const codex = { provider: "Codex" };
+  assert.equal(actualProvider(codex, ["Codex", "Claude"]), "Codex");
+  assert.equal(actualProvider(codex, ["Claude"]), "Claude");
+  assert.equal(actualProvider({ provider: "Claude" }, ["Codex"]), "Codex");
+  // Un ancien serveur n'indique pas ses fournisseurs.
+  assert.equal(actualProvider(codex, undefined), "Codex");
+});
 
 test("agents : plusieurs agents partagent un fournisseur ou un rôle avec des modèles différents", () => {
   const state = setup();

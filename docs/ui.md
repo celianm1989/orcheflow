@@ -137,6 +137,13 @@ $env:ORCHEFLOW_PROVIDERS = "Claude"
 npm.cmd run ui
 ```
 
+Cette variable reste active dans ce terminal pour tous les lancements suivants. Tant qu’un fournisseur en remplace un autre, l’interface l’affiche au-dessus de la saisie et sous le nom de chaque agent concerné. Pour retrouver les deux fournisseurs, arrêtez le serveur avec Ctrl + C, puis, dans le même terminal :
+
+```powershell
+Remove-Item Env:ORCHEFLOW_PROVIDERS
+npm.cmd run ui
+```
+
 ### Écriture
 
 La rubrique **Permissions** du projet règle trois accords, tous désactivés au départ et confirmés un par un :
@@ -219,17 +226,17 @@ Une question apparaît pendant l’exécution : choix unique, choix multiples, o
 
 ### Suivi de l’avancement
 
-Pendant une exécution, le fil de conversation affiche des messages courts au fur et à mesure : analyse, plan, relais entre agents, fichiers lus, créés ou modifiés, vérifications, problèmes, corrections et résultat. Les avertissements et les erreurs ont une couleur distincte. Une fois le résultat affiché, le déroulé se replie sous **Déroulé de l’exécution** ; après un échec ou un arrêt, il reste ouvert. Il est conservé dans l’historique local, avec au plus 300 messages par demande.
+Pendant une exécution, le fil de conversation affiche des messages courts au fur et à mesure : analyse, plan, relais entre agents, fichiers lus, créés ou modifiés, vérifications, problèmes, corrections et résultat. Chaque message porte son heure. Les avertissements et les erreurs ont une couleur distincte. Un indicateur tourne dans le titre tant que le travail continue ; il s’efface quand une réponse de votre part est attendue. Une fois le résultat affiché, le déroulé se replie sous **Déroulé de l’exécution** ; après un échec ou un arrêt, il reste ouvert. Il est conservé dans l’historique local, avec au plus 300 messages par demande.
 
-Chaque message correspond à un événement réel : un événement du workflow, une vérification lancée par Orcheflow ou une ligne du flux structuré des CLI (`claude --output-format stream-json --verbose`, `codex exec --json`). Un fichier n’est annoncé comme créé ou modifié qu’après confirmation par la CLI. Quand une CLI n’envoie rien pendant un appel, seul le temps écoulé avance. Aucun appel de modèle n’est ajouté. En lecture seule, les agents n’ont pas d’outil de fichiers : les messages se limitent alors surtout aux relais et aux résultats.
+Chaque message correspond à un événement réel : un événement du workflow, une vérification lancée par Orcheflow ou une ligne du flux structuré des CLI (`claude --output-format stream-json --verbose`, `codex exec --json`). Un fichier n’est annoncé comme créé ou modifié qu’après confirmation par la CLI. Sous les messages, un encadré indique la tâche en cours, l’agent, la durée et le dernier signe reçu de sa CLI. Après 30 secondes sans rien recevoir, il le signale. Aucun appel de modèle n’est ajouté. En lecture seule, les agents n’ont pas d’outil de fichiers : les messages se limitent alors surtout aux relais et aux résultats.
 
 Les phrases intermédiaires écrites par un agent avant une action sont reprises en extrait de 220 caractères au plus. Les raisonnements, prompts, commandes, contenus de fichiers et sorties brutes ne sont pas repris. Les messages d’Orcheflow sont en anglais si la demande est en anglais, en français sinon.
 
 Si un agent dépasse son délai ou perd la connexion à son service, Orcheflow relance l’appel au plus trois fois, après 30 s, 1 min puis 1 min 30. L’attente apparaît dans le déroulé et **Arrêter** l’interrompt. Un appel qui a commencé à modifier des fichiers n’est pas relancé.
 
-Le panneau **Consoles des agents** conserve pour chaque tour les événements utiles à l’exploitation : démarrage, réponse reçue, durée, code d’erreur et, lorsqu’il est connu, résultat de la demande d’arrêt du processus. Les consoles n’affichent pas les prompts, sorties brutes du CLI, secrets ou causes originales des erreurs. Les événements restent associés à la conversation dans le stockage local du navigateur.
+Les **consoles Codex et Claude** se trouvent dans le suivi de chaque demande, sous les messages. Elles conservent les événements utiles à l’exploitation : démarrage, type d’activité (réflexion, commande lancée, fichiers modifiés, message reçu), silences, fermeture, code d’erreur et, lorsqu’il est connu, résultat de la demande d’arrêt du processus. Les consoles n’affichent pas les prompts, sorties brutes du CLI, secrets ou causes originales des erreurs. Les événements restent associés à la conversation dans le stockage local du navigateur.
 
-Le titre des consoles indique l’exécution affichée (date, mode, état). Sous chaque agent, **Debug** détaille l’appel : démarrage du processus, accès, délai, taille du prompt, événements de la CLI, absence de sortie par tranches de 30 secondes, reconnexions, leur cause classée et le code HTTP éventuel, motif d’arrêt et code de fermeture. **Copier le diagnostic** copie les consoles et le debug de cette exécution. Seuls des mesures et des libellés connus y figurent, jamais les prompts, réponses ou messages d’erreur bruts.
+Une ligne répétée à la suite est comptée (×3). Le contenu des commandes n’est pas affiché. Sous chaque agent, **Debug** détaille l’appel : démarrage du processus, accès, délai, taille du prompt, événements de la CLI, absence de sortie par tranches de 30 secondes, reconnexions, leur cause classée et le code HTTP éventuel, motif d’arrêt et code de fermeture. **Copier le diagnostic** copie les consoles et le debug de cette exécution. Seuls des mesures et des libellés connus y figurent, jamais les prompts, réponses ou messages d’erreur bruts.
 
 Les cycles de correction se choisissent entre 0 et 3 (2 par défaut). Les scripts npm sont du code du projet et s’exécutent sous votre compte Windows : n’autorisez leur lancement que dans un dossier de confiance.
 

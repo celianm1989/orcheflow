@@ -1,6 +1,7 @@
 import {
-  agentColors, agentCopyName, agentProblem, associateTeam, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createLibrary, createTeam, defaultTeamOf, dissociateTeam, loadLibrary, migrateTeams, participantsOf,
+  actualProvider, agentColors, agentCopyName, agentProblem, associateTeam, chooseParticipant, chooseTeam, compatibleModel, copyTeam, createAgent, createLibrary, createTeam, defaultTeamOf, dissociateTeam, loadLibrary, migrateTeams, participantsOf,
   refreshDefaultTeams, saveLibrary, searchOptions, selectedTeams, teamLimits, teamPayload, teamProblem, teamSnapshot, teamsOf, teamUsage, applySession, canResume, sessionIdOf, sessionTurns, permissionKeys, permissionsFor, resumePayload,
+  addConsoleEntry, cliAction, consoleLine, elapsedText,
   chooseAgentSetting, copyName, createConfig, loadConfig, loadConversations, loadSpaces, matchesSearch, memoryTemplate, mergeModels, parseMarkdown, refreshDefaultRoles, restoreInstructions, sameFolder,
   migrateRoleNames, modelProblem, plainTitle, providers, referenceExtensions, referenceProblem, rememberRun, replaceUsage,
   resolveSetting, roleLimits, roleProblem, saveConfig, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns, usageOf,
@@ -37,6 +38,7 @@ let sensitiveNames; // Absent si le serveur en cours d'exécution ne connaît pa
 let activeRequest;
 let supportsSessions = false; // Faux si le serveur en cours d'exécution ne conserve pas encore les sessions.
 let storedSessions = []; // Sessions enregistrées par Orcheflow, commencées ici ou dans un terminal.
+let availableProviders; // Absent si le serveur en cours d'exécution ne l'indique pas.
 let pickingProject = false;
 let demoMode = false;
 let persistWarningShown = false;
@@ -101,6 +103,7 @@ function showTeam() {
   byId("addressee-field").hidden = !joined || !supportsTeams;
   byId("team-permissions").hidden = !supportsTeams || demoMode || !currentFolder();
   byId("team-picker").hidden = true;
+  byId("provider-notice").hidden = true;
   if (!supportsTeams) { byId("team-summary").textContent = restartNotice; byId("participants").replaceChildren(); return; }
   const granted = permissionsFor(space, (activeThread?.project ?? space?.folder)?.root);
   byId("edit-permissions").hidden = !supportsPermissions || !joined;
@@ -125,6 +128,12 @@ function showTeam() {
     : !members.length ? "Aucun participant. Cochez au moins un agent."
     : choice().agentIds ? `${members.length} participant(s) sur ${active.length} agent(s) actif(s).` : "Tous les agents actifs participent.";
   byId("team-picker").hidden = !joined || teamsOf(library, space).length === selected.length;
+  const replaced = members.find((agent) => actualProvider(agent, availableProviders) !== agent.provider);
+  byId("provider-notice").hidden = !replaced;
+  if (replaced) {
+    const missing = replaced.provider;
+    byId("provider-notice").textContent = `${availableProviders[0]} répond à la place de ${missing} : ce serveur Orcheflow a démarré sans ${missing}. Si ${missing} est installé, la variable ORCHEFLOW_PROVIDERS l’écarte. Dans le terminal d’Orcheflow, faites Ctrl + C, lancez « Remove-Item Env:ORCHEFLOW_PROVIDERS », puis « npm.cmd run ui », et rechargez cette page.`;
+  }
   const change = (action) => { action(); if (activeThread) touchConversation(); showTeam(); syncControls(); };
   byId("participants").replaceChildren(...selected.map((team) => {
     const group = node("div", undefined, "team-group"); group.setAttribute("role", "group"); group.setAttribute("aria-label", `Équipe ${team.name}`);
@@ -135,7 +144,8 @@ function showTeam() {
       const label = node("label", undefined, "participant");
       const box = node("input"); box.type = "checkbox"; box.checked = members.some(({ id }) => id === agent.id); box.hidden = !joined;
       box.onchange = () => change(() => chooseParticipant(library, space, choice(), agent.id, box.checked));
-      const words = node("span"); words.append(node("strong", agent.name), node("small", `${agent.provider} · ${roleName(agent)}`));
+      const words = node("span"); const provider = actualProvider(agent, availableProviders);
+      words.append(node("strong", agent.name), node("small", `${provider === agent.provider ? provider : `${provider} (remplace ${agent.provider})`} · ${roleName(agent)}`));
       label.append(box, agentDot(agent), words);
       return label;
     }));
@@ -363,81 +373,185 @@ function logDebug({ provider, at, event }, turn) {
   if (!["Codex", "Claude"].includes(provider)) return;
   turn.debugEntries ??= [];
   const failed = event.step === "connection" || event.step === "stop-requested";
-  turn.debugEntries.push({ provider, time: new Date(at).toLocaleTimeString(), text: debugText(event), kind: failed ? "error" : "info" });
+  const time = new Date(at).toLocaleTimeString();
+  turn.debugEntries.push({ provider, time, text: debugText(event), kind: failed ? "error" : "info" });
   if (turn.debugEntries.length > 200) turn.debugEntries.splice(0, turn.debugEntries.length - 200);
-  if (turn === activeThread?.turns.at(-1)) renderAgentConsoles(turn);
+  const action = event.step === "cli-event" ? cliAction(event.name) : undefined;
+  const text = event.step === "cli-event" ? action : debugText(event);
+  // « warning » et non « error » : le code d'erreur de l'appel reste à consigner par logAgent.
+  if (text) addConsoleEntry(turn.consoleEntries ??= [], { provider, time, text, kind: failed ? "warning" : "info" });
+  if (event.step === "process-started") setLive(turn, { provider, lastAt: undefined, startedAt: Date.now(), action: undefined });
+  else if (event.step === "process-closed") setLive(turn, { provider: undefined, action: undefined });
+  else if (event.step === "first-output" || event.step === "cli-event") setLive(turn, { provider, lastAt: Date.now(), ...(action ? { action } : {}) });
+  updateProgress(turn);
 }
 
 function diagnosticText(turn) {
-  const lines = (entries, provider) => (entries ?? []).filter((entry) => entry.provider === provider).map((entry) => `${entry.time} · ${entry.text}`);
+  const lines = (entries, provider) => (entries ?? []).filter((entry) => entry.provider === provider).map(consoleLine);
   return [runLabel(turn), ...["Codex", "Claude"].flatMap((provider) => [
     "", provider, ...lines(turn.consoleEntries, provider), `${provider} · debug`, ...lines(turn.debugEntries, provider),
   ])].join("\n");
 }
 
-function renderAgentConsoles(turn = activeThread?.turns.at(-1)) {
-  byId("console-run").textContent = turn?.startedAt ? runLabel(turn) : "Aucune exécution dans cette conversation.";
-  byId("copy-debug").hidden = !turn?.startedAt;
-  for (const provider of ["Codex", "Claude"]) {
-    const debug = byId(`debug-${provider}`);
-    const follow = debug.scrollHeight - debug.scrollTop - debug.clientHeight < 40;
-    debug.replaceChildren(...(turn?.debugEntries ?? []).filter((entry) => entry.provider === provider).map((entry) => {
-      const line = node("li", `${entry.time} · ${entry.text}`);
-      line.dataset.kind = entry.kind;
-      return line;
-    }));
-    if (follow) debug.scrollTop = debug.scrollHeight;
-    const target = byId(`console-${provider}`);
-    const entries = (turn?.consoleEntries ?? []).filter((entry) => entry.provider === provider).slice(-80);
-    target.replaceChildren(...entries.map((entry) => {
-      const line = node("li", `${entry.time} · ${entry.text}`);
-      if (entry.kind === "error") line.dataset.kind = "error";
-      return line;
-    }));
-  }
-}
-
 function logAgent(provider, text, kind = "info", turn = activeThread?.turns.at(-1)) {
   if (!turn || !["Codex", "Claude"].includes(provider)) return;
-  turn.consoleEntries ??= [];
-  turn.consoleEntries.push({ provider, time: new Date().toLocaleTimeString(), text, kind });
-  if (turn.consoleEntries.length > 160) turn.consoleEntries.splice(0, turn.consoleEntries.length - 160);
-  if (turn === activeThread?.turns.at(-1)) renderAgentConsoles(turn);
+  addConsoleEntry(turn.consoleEntries ??= [], { provider, time: new Date().toLocaleTimeString(), text, kind });
+  updateProgress(turn);
   touchConversation(turn === activeThread?.turns.at(-1) ? activeThread : undefined);
 }
 
 const progressLimit = 300;
-let progressClock;
+/** Ce qui se passe à l'instant, par demande. Jamais enregistré : ces données n'ont de sens que pendant l'exécution. */
+const liveStates = new WeakMap();
+function setLive(turn, change) {
+  // Tout nouvel événement met fin à une attente de réponse ou de relance.
+  liveStates.set(turn, { ...liveStates.get(turn), waiting: undefined, ...change });
+}
+const startTask = (turn, task) => setLive(turn, { task, since: Date.now(), action: undefined });
+const agentLabel = ({ name, provider }) => `${name} (${provider})`;
 
 function progressTitle(turn) {
-  const elapsed = Math.max(0, Math.round(((turn.completedAt ? Date.parse(turn.completedAt) : Date.now()) - Date.parse(turn.startedAt)) / 1000));
-  const time = elapsed < 60 ? `${elapsed} s` : `${Math.floor(elapsed / 60)} min ${elapsed % 60} s`;
+  const time = elapsedText((turn.completedAt ? Date.parse(turn.completedAt) : Date.now()) - Date.parse(turn.startedAt));
   if (turn.state === "running") {
+    if (liveStates.get(turn)?.waiting === "answer") return `Votre réponse est attendue · ${time}`;
     // Une commande longue, comme l'installation, est nommée dans le titre tant qu'elle dure.
     const { kind, text } = turn.progress?.at(-1) ?? {};
-    return `${kind === "step" ? text.split(/\.(?:\s|$)/)[0] : "Travail en cours"} · réponse finale à venir · ${time}`;
+    const missions = turn.team?.missions ?? [];
+    const begun = missions.filter(({ status }) => status !== "pending").length;
+    return [kind === "step" ? text.split(/\.(?:\s|$)/)[0] : "Travail en cours", begun ? `mission ${begun} sur ${missions.length}` : "", time].filter(Boolean).join(" · ");
   }
-  return `Déroulé de l’exécution · ${turn.progress.length} étape${turn.progress.length > 1 ? "s" : ""} · ${time}`;
+  const count = turn.progress?.length ?? 0;
+  return `Déroulé de l’exécution · ${count} étape${count > 1 ? "s" : ""} · ${time}`;
 }
 
-function progressLine({ kind, text }) {
-  const line = node("li", text);
+/** Tâche en cours et dernier signe reçu de la CLI : un long silence se distingue ainsi d'un travail actif. */
+function liveLines(turn) {
+  if (turn.remote) return ["Travail en cours dans une autre fenêtre."];
+  const { task, since, provider, action, lastAt, startedAt, waiting } = liveStates.get(turn) ?? {};
+  if (waiting === "answer") return ["Le travail reprendra après votre réponse à la question ci-dessous."];
+  if (waiting) return [waiting];
+  const lines = [task ? `${task} · depuis ${elapsedText(Date.now() - since)}` : "Préparation de la demande…"];
+  if (provider) {
+    const silent = Date.now() - (lastAt ?? startedAt ?? Date.now());
+    lines.push(!lastAt ? `${provider} est lancé, aucune réponse reçue depuis ${elapsedText(silent)}.`
+      : silent >= 30_000 ? `Rien reçu de ${provider} depuis ${elapsedText(silent)}. Un modèle peut réfléchir longtemps sans rien envoyer.`
+        : `${action ? `${action} · ` : ""}dernier signe de ${provider} il y a ${elapsedText(silent)}`);
+  }
+  return lines;
+}
+
+function progressLine({ kind, text, time }) {
+  const line = node("li");
+  if (time) line.append(node("time", time));
+  line.append(node("span", text));
   line.dataset.kind = kind;
   return line;
 }
 
-/** Suivi de l'exécution : ouvert pendant le travail ou après un échec, replié une fois le résultat affiché. */
-function progressBlock(turn) {
-  const block = node("details", undefined, "progress");
-  block.open = turn.state === "running" || (turn.progressOpen ?? !turn.result);
-  if (turn.state === "running") block.dataset.live = "true";
-  const summary = node("summary", progressTitle(turn));
-  summary.onclick = () => { turn.progressOpen = !block.open; };
-  const list = node("ol");
-  list.append(...turn.progress.map(progressLine));
-  block.append(summary, list);
-  return block;
+/** Liste défilante qui suit les nouvelles lignes, sauf si l'on est remonté pour lire. */
+function scrollingLog(label) {
+  const list = node("ol", undefined, "console-output");
+  list.setAttribute("aria-label", label);
+  list.tabIndex = 0;
+  let top = 0;
+  let pinned = true;
+  list.onscroll = () => {
+    top = list.scrollTop;
+    pinned = list.scrollHeight - top - list.clientHeight < 30;
+  };
+  const restore = () => { list.scrollTop = pinned ? list.scrollHeight : top; };
+  return { list, restore, fill(entries) {
+    list.replaceChildren(...entries.map((entry) => {
+      const line = node("li", consoleLine(entry));
+      line.dataset.kind = entry.kind;
+      return line;
+    }));
+    restore();
+  } };
 }
+
+function agentConsole(turn, provider) {
+  const box = node("details", undefined, "agent-console");
+  box.open = true;
+  box.dataset.provider = provider;
+  const state = node("small");
+  const title = node("summary", provider);
+  title.append(state);
+  const output = scrollingLog(`Console ${provider}`);
+  output.list.dataset.empty = `Aucun appel à ${provider} pour cette demande.`;
+  const debugBox = node("details", undefined, "agent-debug");
+  const debug = scrollingLog(`Debug ${provider}`);
+  debug.list.dataset.empty = "Aucun événement technique.";
+  debugBox.append(node("summary", "Debug"), debug.list);
+  box.append(title, output.list, debugBox);
+  const own = (entries) => (entries ?? []).filter((entry) => entry.provider === provider);
+  const update = () => {
+    output.fill(own(turn.consoleEntries).slice(-80));
+    if (debugBox.open) debug.fill(own(turn.debugEntries));
+    const active = turn.state === "running" && liveStates.get(turn)?.provider === provider;
+    state.textContent = active ? " · en activité" : "";
+    box.toggleAttribute("data-active", active);
+  };
+  debugBox.ontoggle = update;
+  return { box, update, restore() { output.restore(); debug.restore(); } };
+}
+
+const progressViews = new WeakMap();
+/** Suivi de l'exécution : étapes, activité du moment et consoles des agents. Le bloc est réutilisé : sa lecture n'est pas interrompue. */
+function createProgressView(turn) {
+  const block = node("details", undefined, "progress");
+  const summary = node("summary");
+  summary.onclick = () => { turn.progressOpen = !block.open; };
+  const spinner = node("span", undefined, "spinner");
+  spinner.setAttribute("aria-hidden", "true");
+  const title = node("span");
+  summary.append(spinner, title);
+  const steps = node("ol", undefined, "progress-steps");
+  steps.setAttribute("role", "log");
+  const now = node("div", undefined, "progress-now");
+  const consoles = ["Codex", "Claude"].map((provider) => agentConsole(turn, provider));
+  const group = node("section", undefined, "agent-consoles");
+  group.setAttribute("aria-label", "Consoles des agents");
+  group.append(...consoles.map(({ box }) => box));
+  block.append(summary, steps, now, group, textButton("Copier le diagnostic", () => copyDiagnostic(turn), "link-button"));
+  const tick = () => {
+    const running = turn.state === "running";
+    title.textContent = progressTitle(turn);
+    spinner.hidden = !running || liveStates.get(turn)?.waiting === "answer";
+    now.hidden = !running;
+    if (running) now.replaceChildren(...liveLines(turn).map((text) => node("p", text)));
+  };
+  return { block, tick, restore() { for (const item of consoles) item.restore(); }, update() {
+    const running = turn.state === "running";
+    block.open = turn.progressOpen ?? (running || !turn.result);
+    block.toggleAttribute("data-live", running);
+    steps.append(...(turn.progress ?? []).slice(steps.children.length).map(progressLine));
+    for (const item of consoles) item.update();
+    tick();
+  } };
+}
+
+const hasProgress = (turn) => Boolean(turn.state === "running" || turn.progress?.length || turn.consoleEntries?.length || turn.debugEntries?.length);
+
+function progressBlock(turn) {
+  if (!progressViews.has(turn)) progressViews.set(turn, createProgressView(turn));
+  const view = progressViews.get(turn);
+  view.update();
+  return view.block;
+}
+
+function updateProgress(turn) {
+  const view = progressViews.get(turn);
+  if (!view?.block.isConnected) return;
+  const follow = nearBottom();
+  view.update();
+  if (follow) scrollToBottom();
+}
+
+setInterval(() => {
+  const turn = activeThread?.turns.at(-1);
+  if (turn?.state === "running") progressViews.get(turn)?.tick();
+}, 1000);
 
 function nearBottom() {
   const scroll = byId("chat-scroll");
@@ -455,13 +569,10 @@ function showFinal() {
 function addProgress(turn, { kind, text, provider }) {
   turn.progress ??= [];
   if (turn.progress.length >= progressLimit) return;
-  turn.progress.push({ kind, text, provider });
-  const list = byId("messages").querySelector(".progress[data-live] ol");
-  if (!list) { render(); return; }
+  turn.progress.push({ kind, text, provider, time: new Date().toLocaleTimeString() });
+  if (kind === "step") startTask(turn, text.split(/\.(?:\s|$)/)[0]);
   // Un ajout ciblé préserve la lecture en cours et une réponse en cours de saisie.
-  const follow = nearBottom();
-  list.append(progressLine({ kind, text }));
-  if (follow) scrollToBottom();
+  updateProgress(turn);
 }
 
 function render() {
@@ -483,6 +594,7 @@ function render() {
   historyList();
   syncControls();
   saveConversationsNow();
+  for (const turn of turns) progressViews.get(turn)?.restore();
   if (follow) scrollToBottom();
   // Une réponse en cours de saisie garde le curseur quand le fil est mis à jour.
   if (focused !== document.activeElement && messages.contains(focused)) focused.focus({ preventScroll: true });
@@ -491,7 +603,7 @@ function render() {
 /** Un tour d'un ancien mode : dialogue, critique et révision ou Produit autonome. */
 function pastTurn(turn) {
   const parts = [];
-  if (turn.progress?.length) parts.push(progressBlock(turn));
+  if (hasProgress(turn)) parts.push(progressBlock(turn));
   if (turn.agents) parts.push(agentsBlock(turn));
   for (const exchange of turn.exchanges ?? []) {
     const bubble = node("article", undefined, `message agent ${exchange.provider === "Claude" ? "claude" : "codex"}`);
@@ -705,7 +817,7 @@ function proposalBlock(turn) {
 function teamTurn(turn) {
   const running = turn.state === "running";
   const parts = [];
-  if (turn.progress?.length) parts.push(progressBlock(turn));
+  if (hasProgress(turn)) parts.push(progressBlock(turn));
   if (!running && turn.agents) parts.push(agentsBlock(turn));
   parts.push(...clarificationCards(turn));
   const produced = (turn.team?.missions ?? []).filter(({ text }) => text);
@@ -751,7 +863,6 @@ function teamTurn(turn) {
     again.disabled = Boolean(activeRequest) || Boolean(team && !participantsOf(library, team, activeThread).length);
     parts.push(again);
   }
-  if (!parts.length) parts.push(node("p", "Démarrage…", "muted"));
   return parts;
 }
 
@@ -772,6 +883,10 @@ function receiveTeam(record, turn) {
   if (record.requestKind) team.requestKind = record.requestKind;
   if (record.changedFiles) team.changedFiles = record.changedFiles;
   if (record.type === "team.workspace") team.proposalId = record.proposalId;
+  if (record.type === "team.explore") startTask(turn, `${agentLabel(record.agent)} cherche dans le projet`);
+  if (record.type === "team.analysis") startTask(turn, `${agentLabel(record.agent)} analyse la demande`);
+  if (record.type === "team.synthesis") startTask(turn, `${agentLabel(record.agent)} rédige la réponse finale`);
+  if (record.type === "team.mission") startTask(turn, record.status === "started" ? `${agentLabel(record.agent)} · ${record.title}` : "Orcheflow prépare l’étape suivante");
   if (record.type === "team.explore") byId("activity-summary").textContent = `${record.agent.name} cherche dans le projet…`;
   if (record.permissions) team.canWrite = record.permissions.write;
   if (record.type === "team.analysis") byId("activity-summary").textContent = `${record.agent.name} analyse la demande…`;
@@ -2218,7 +2333,6 @@ function showContext(context) {
 
 function resetActivity(selectedTurn = activeThread?.turns.at(-1)) {
   showContext(selectedTurn?.context);
-  renderAgentConsoles(selectedTurn);
   if (!selectedTurn || selectedTurn.mode === "team") showMissions(selectedTurn);
   else byId("activity").replaceChildren(...[...(selectedTurn.exchanges ?? []), ...(selectedTurn.exchanges?.length ? [] : selectedTurn.report?.stages ?? [])].map((step) => {
     const failed = step.status !== undefined && step.status !== "succeeded";
@@ -2305,11 +2419,6 @@ async function submit(event, resumed) {
   renderWorkspace();
   render();
   scrollToBottom();
-  progressClock = setInterval(() => {
-    const title = byId("messages").querySelector(".progress[data-live] > summary");
-    if (title) title.textContent = progressTitle(turn);
-  }, 1000);
-
   function receive(record) {
     if (record.type === "debug") { logDebug(record, turn); return; }
     if (record.type === "session") turn.sessionId = record.id;
@@ -2329,6 +2438,8 @@ async function submit(event, resumed) {
       const wait = `${record.delayMs / 1000} s`;
       logAgent(record.provider, `${record.errorCode} · relance ${record.retry}/${record.maxRetries} dans ${wait}`, "error", turn);
       byId("activity-summary").textContent = `${record.provider} · relance ${record.retry}/${record.maxRetries} dans ${wait}`;
+      setLive(turn, { waiting: `Connexion ou délai perdu : relance ${record.retry} sur ${record.maxRetries} de ${record.provider}, ${wait} après l’échec.` });
+      updateProgress(turn);
     }
     if (record.type === "context") {
       turn.context = record;
@@ -2337,6 +2448,7 @@ async function submit(event, resumed) {
     if (record.type === "question") {
       turn.question = { ...record.question, provider: record.provider, role: record.role, agentName: record.agentName };
       turn.questionAnswered = false;
+      setLive(turn, { waiting: "answer" });
       turn.clarifications ??= [];
       turn.clarifications.push({ ...turn.question });
       byId("activity-summary").textContent = `Question posée par ${record.agentName ?? record.provider} · réponse requise · ${record.calls} appel(s)`;
@@ -2344,6 +2456,7 @@ async function submit(event, resumed) {
     }
     if (record.type === "question.answered") {
       turn.questionAnswered = true;
+      startTask(turn, "Votre réponse est prise en compte");
       turn.questionAnswerText = `Votre réponse : ${[...record.answer.values.filter((value) => value !== "__other__"), ...(record.answer.other ? [record.answer.other] : [])].join(", ")}`;
       const clarification = turn.clarifications?.find((item) => item.id === record.questionId);
       if (clarification) clarification.answerText = turn.questionAnswerText;
@@ -2403,7 +2516,6 @@ async function submit(event, resumed) {
     turn.error = controller.signal.aborted ? "Interruption demandée." : error.message;
     turn.state = controller.signal.aborted ? "interrupted" : "failed";
   } finally {
-    clearInterval(progressClock);
     if (!turn.report && !turn.result) {
       byId("activity-summary").textContent = turn.error || (controller.signal.aborted
         ? "Arrêt demandé au serveur." : "Exécution interrompue.");
@@ -2428,7 +2540,6 @@ async function submit(event, resumed) {
     }
     touchConversation();
     render();
-    renderAgentConsoles();
     renderWorkspace();
     if (turn.result) showFinal();
     await refreshFiles();
@@ -2438,9 +2549,7 @@ async function submit(event, resumed) {
 }
 
 byId("composer").addEventListener("submit", submit);
-byId("copy-debug").addEventListener("click", async () => {
-  const turn = activeThread?.turns.at(-1);
-  if (!turn) return;
+async function copyDiagnostic(turn) {
   const text = diagnosticText(turn);
   let copied = false;
   try { await navigator.clipboard.writeText(text); copied = true; }
@@ -2452,7 +2561,7 @@ byId("copy-debug").addEventListener("click", async () => {
     field.remove();
   }
   setNotice(copied ? "Diagnostic copié." : "Copie impossible. Sélectionnez le texte des consoles.");
-});
+}
 input.addEventListener("input", syncControls);
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -2576,6 +2685,7 @@ try {
   }
   supportsPermissions = server.supportsPermissions === true;
   supportsSessions = server.supportsSessions === true;
+  availableProviders = server.availableProviders;
   supportsTeams = server.supportsTeams === true && Array.isArray(server.defaultTeams) && Boolean(config);
   if (supportsTeams) {
     const now = new Date().toISOString();

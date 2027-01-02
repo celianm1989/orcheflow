@@ -53,9 +53,10 @@ test("UI : ne propose que l’équipe du projet, avec le projet et l’historiqu
   assert.match(await (await fetch(`${origin}/api/projects`)).text(), /Second/);
   const page = await fetch(origin);
   const markup = await page.text();
-  for (const id of ["conversation-search", "file-explorer", "console-Codex", "console-Claude", "open-config", "team-panel", "max-calls", "max-cycles"]) assert.match(markup, new RegExp(`id="${id}"`));
+  for (const id of ["conversation-search", "file-explorer", "open-config", "team-panel", "max-calls", "max-cycles"]) assert.match(markup, new RegExp(`id="${id}"`));
   for (const tab of ["general", "roles", "models"]) assert.match(markup, new RegExp(`data-config-tab="${tab}"`));
   assert.match(markup, /Équipes du projet · orchestration autonome/);
+  assert.doesNotMatch(markup, /agent-console/); // Les consoles sont dans le suivi de chaque demande.
   assert.doesNotMatch(markup, /id="strategy"|Dialogue Codex|critique et révision|Produit autonome|allow-codex-write/);
   assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
 

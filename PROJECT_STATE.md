@@ -285,3 +285,15 @@ Effectuer un essai d’interface navigateur sur Windows pour observer le stockag
 - Software Engineer n’est pas ajouté : Full Stack Engineer fait déjà ce travail.
 - Les ajouts rejoignent une fois l’équipe déjà chargée (`added` dans `src/default-teams.ts`), sans toucher au reste.
 - Vérifications : 230 tests simulés et typecheck réussis. Aucun appel LLM réel.
+
+## Consoles et activité dans le suivi — 2 janvier 2027
+
+- Les consoles Codex et Claude quittent le panneau de droite pour le suivi de chaque demande, y compris les demandes passées. Un indicateur tourne pendant l’exécution.
+- Le suivi ajoute l’heure des messages, la mission en cours et le dernier signe reçu de la CLI. Les consoles reprennent les événements techniques utiles, jusqu’ici visibles seulement dans Debug. Tout est calculé dans le navigateur, à partir des événements déjà transmis.
+- Vérifications : 232 tests simulés et typecheck réussis ; exécution, arrêt, rechargement et petite largeur essayés dans un navigateur avec des agents simulés. Aucun appel LLM réel.
+
+## Fournisseur remplacé rendu visible — 2 janvier 2027
+
+- Un serveur lancé sans Codex, ou sans Claude, confie tous les agents au fournisseur restant. L’interface affichait pourtant le fournisseur configuré. Elle indique désormais le remplacement sous le nom de chaque agent concerné et au-dessus de la saisie, avec la façon de rétablir les deux.
+- Cas rencontré : `ORCHEFLOW_PROVIDERS = "Claude"`, posée pour un essai, restait active dans le terminal. Le serveur la nomme maintenant au démarrage.
+- Vérifications : 234 tests simulés et typecheck réussis, dont un essai de chaque agent de Tech Team vers son fournisseur ; affichage contrôlé dans un navigateur. Aucun appel LLM réel.

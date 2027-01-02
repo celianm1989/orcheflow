@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  CONVERSATION_STORAGE_KEY, SPACE_STORAGE_KEY, applySession, canResume, sessionIdOf, sessionTurns, loadConversations, loadSpaces, memoryTemplate, plainTitle, referenceProblem,
+  CONVERSATION_STORAGE_KEY, addConsoleEntry, cliAction, consoleLine, elapsedText, SPACE_STORAGE_KEY, applySession, canResume, sessionIdOf, sessionTurns, loadConversations, loadSpaces, memoryTemplate, plainTitle, referenceProblem,
   rememberRun, saveConversations, saveSpaces, spaceLimits, spacePayload, titleFromMessage, transmittedTurns,
 } from "../../web/conversation-store.js";
 
@@ -123,4 +123,22 @@ test("une session reprise ailleurs met à jour le dernier tour qui la montre, sa
   const same = JSON.stringify(opened);
   applySession(opened, { ...session, state: "interrupted", result: undefined, items: [], requestKind: undefined });
   assert.equal(JSON.stringify(opened), same);
+});
+
+test("consoles : les événements répétés sont comptés par fournisseur et la taille reste bornée", () => {
+  const entries = [];
+  const add = (provider, text, time) => addConsoleEntry(entries, { provider, text, time, kind: "info" }, 3);
+  add("Codex", "Commande lancée", "10:00:00");
+  add("Claude", "Message du modèle reçu", "10:00:01");
+  add("Codex", "Commande lancée", "10:00:02");
+  assert.deepEqual(entries.map(consoleLine), ["10:00:02 · Commande lancée ×2", "10:00:01 · Message du modèle reçu"]);
+  add("Codex", "Réflexion", "10:00:03");
+  add("Codex", "Commande lancée", "10:00:04");
+  assert.deepEqual(entries.map(consoleLine), ["10:00:01 · Message du modèle reçu", "10:00:03 · Réflexion", "10:00:04 · Commande lancée"]);
+});
+
+test("suivi : nomme l’activité d’après les événements des CLI, sans inventer les autres", () => {
+  assert.deepEqual(["item.completed:reasoning", "item.started:command_execution", "item.completed:command_execution", "item.completed:file_change", "assistant", "user", "system:init", "turn.started", "inconnu"].map(cliAction),
+    ["Réflexion", "Commande lancée", "Résultat de commande reçu", "Modification de fichiers", "Message du modèle reçu", "Résultat d’outil transmis au modèle", "Session ouverte, attente du modèle", undefined, undefined]);
+  assert.deepEqual([-5, 59_000, 61_000].map(elapsedText), ["0 s", "59 s", "1 min 1 s"]);
 });
